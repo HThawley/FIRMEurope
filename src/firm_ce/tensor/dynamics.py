@@ -313,37 +313,15 @@ def GetShortDurSurplust(solution, t, Msurplust):
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def CommitTrickle(solution, t):
     """Safely updates ledger without erasing trickle allocations and discharges pre-charged storage into deficits."""
-    res = solution.static.resolution
     has_deficit = False
     has_curtail = False
     for n in range(solution.static.nodes):
         unbal = solution.operations.Munbalanced[t, n]
 
         for s in range(solution.static.nstor):
-            prev_soc = (
-                solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
-            )
-            if s == 0:
-                prev_soc += solution.static.TSphes_inflow[t, n]
-
-            max_chg = max(
-                0.0,
-                (solution.assets.CstorageE[n, s] - prev_soc) / solution.static.storage_charge_eff[s] / res,
-            )
-            max_dis = max(0.0, prev_soc * solution.static.storage_discha_eff[s] / res)
-            solution.operations.Mcharge[t, n, s] = min(solution.operations.Mcharge[t, n, s], max_chg)
-            solution.operations.Mdischarge[t, n, s] = min(solution.operations.Mdischarge[t, n, s], max_dis)
-
             unbal += solution.operations.Mcharge[t, n, s] - solution.operations.Mdischarge[t, n, s]
-
         for h in range(solution.static.nhyd):
-            prev_hyd = (
-                solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
-            )
-            max_hyd = max(0.0, (prev_hyd + solution.static.TShyd_inflow[t, n, h]) / res)
-            solution.operations.Mhydro[t, n, h] = min(solution.operations.Mhydro[t, n, h], max_hyd)
             unbal -= solution.operations.Mhydro[t, n, h]
-
         for k in range(solution.static.npeak):
             unbal -= solution.operations.Mpeak[t, n, k]
 

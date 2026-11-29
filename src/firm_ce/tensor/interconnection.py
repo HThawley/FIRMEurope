@@ -26,35 +26,6 @@ def _update_line_dir_state(line, netflow_l, line_eff, line_cap, cap_fwd, cap_rev
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
-def _apply_line_flow_step(
-    line,
-    sender,
-    receiver,
-    is_fwd,
-    current_flow,
-    edge_e,
-    line_eff,
-    line_cap,
-    netflowt,
-    Importt,
-    cap_fwd,
-    cap_rev,
-    eff_fwd,
-    eff_rev,
-):
-    """Commits `current_flow` across `line` from `sender` to `receiver` and updates line state."""
-    Importt[sender] -= current_flow
-    Importt[receiver] += current_flow * edge_e
-
-    if is_fwd:
-        netflowt[line] += current_flow * edge_e if netflowt[line] < -TOLERANCE else current_flow
-    else:
-        netflowt[line] -= current_flow * edge_e if netflowt[line] > TOLERANCE else current_flow
-
-    _update_line_dir_state(line, netflowt[line], line_eff, line_cap, cap_fwd, cap_rev, eff_fwd, eff_rev)
-
-
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def _restore_unmet_fills(Fillt, nodes):
     for i in range(nodes):
         if Fillt[i] < 0.0:
@@ -94,8 +65,7 @@ def Interconnection(
     path_nodes = solution.operations.path_nodes
     path_lines = solution.operations.path_lines
 
-    # 2. Initialise directional capacities, marginal efficiencies, and global max edge efficiency bound
-    max_edge_eff = 0.0
+    # 2. Initialise directional capacities and marginal efficiencies for each line
     for line in range(nhvi):
         _update_line_dir_state(
             line,
@@ -107,10 +77,6 @@ def Interconnection(
             eff_fwd,
             eff_rev,
         )
-        if cap_fwd[line] >= TOLERANCE and eff_fwd[line] > max_edge_eff:
-            max_edge_eff = eff_fwd[line]
-        if cap_rev[line] >= TOLERANCE and eff_rev[line] > max_edge_eff:
-            max_edge_eff = eff_rev[line]
 
     has_unreachable = False
 
@@ -125,89 +91,17 @@ def Interconnection(
         if best_n == -1:
             break
         n = best_n
-        n_start = solution.static.neigh_offsets[n]
-        n_end = solution.static.neigh_offsets[n + 1]
         tree_valid = False
 
         while Fillt[n] > TOLERANCE and total_surplus > TOLERANCE:
-            # 4a. Exact 1-hop fast path: scan direct neighbours of n before running Dijkstra.
-            #     If n has no available incoming line capacity at all, n is isolated.
-            #     If a direct neighbour has surplus and its efficiency >= max_inc_eff * max_edge_eff,
-            #     as a heuristic, we assume no 2+ hop path can beat it, so we transfer in O(deg(n))
-            #     without running Dijkstra.
+            # 4. Initialise backward Dijkstra tree rooted at target node n (unless resuming a valid tree)
             if not tree_valid:
-                max_inc_eff = 0.0
-                best_1hop_node = -1
-                best_1hop_line = -1
-                best_1hop_eff = 0.0
-                best_1hop_cap = 0.0
-                best_1hop_is_fwd = False
-
-                for idx in range(n_start, n_end):
-                    nxt = solution.static.neigh_neighbors[idx]
-                    line = solution.static.neigh_lines[idx]
-                    is_fwd = nxt == solution.static.network[line, 0]
-                    avail_cap = cap_fwd[line] if is_fwd else cap_rev[line]
-                    if avail_cap < TOLERANCE:
-                        continue
-
-                    edge_e = eff_fwd[line] if is_fwd else eff_rev[line]
-                    if edge_e > max_inc_eff:
-                        max_inc_eff = edge_e
-
-                    if Surplust[nxt] > TOLERANCE:
-                        if edge_e > best_1hop_eff or (edge_e == best_1hop_eff and nxt < best_1hop_node):
-                            best_1hop_eff = edge_e
-                            best_1hop_node = nxt
-                            best_1hop_line = line
-                            best_1hop_cap = avail_cap
-                            best_1hop_is_fwd = is_fwd
-
-                if max_inc_eff == 0.0:
-                    Fillt[n] = -Fillt[n]
-                    has_unreachable = True
-                    break
-
-                if best_1hop_node != -1 and best_1hop_eff + 1e-12 >= max_inc_eff * max_edge_eff:
-                    send = min(Surplust[best_1hop_node], best_1hop_cap)
-                    received = send * best_1hop_eff
-                    if received > Fillt[n]:
-                        received = Fillt[n]
-                        send = received / best_1hop_eff
-
-                    Surplust[best_1hop_node] -= send
-                    total_surplus -= send
-                    Fillt[n] -= received
-
-                    _apply_line_flow_step(
-                        best_1hop_line,
-                        best_1hop_node,
-                        n,
-                        best_1hop_is_fwd,
-                        send,
-                        best_1hop_eff,
-                        solution.static.line_efficiencies[best_1hop_line],
-                        solution.assets.Clines[best_1hop_line],
-                        netflowt,
-                        Importt,
-                        cap_fwd,
-                        cap_rev,
-                        eff_fwd,
-                        eff_rev,
-                    )
-                    if cap_fwd[best_1hop_line] >= TOLERANCE and eff_fwd[best_1hop_line] > max_edge_eff:
-                        max_edge_eff = eff_fwd[best_1hop_line]
-                    if cap_rev[best_1hop_line] >= TOLERANCE and eff_rev[best_1hop_line] > max_edge_eff:
-                        max_edge_eff = eff_rev[best_1hop_line]
-                    continue
-
-                # 4b. Initialise backward Dijkstra tree rooted at target node n
                 eff.fill(0.0)
                 eff[n] = 1.0
                 visited.fill(False)
                 tree_valid = True
 
-            # 5. Backward Dijkstra search (resumes existing tree if previous augmentation only exhausted source surplus)
+            # 5. Backward Dijkstra search from target n to highest-efficiency reachable surplus node
             best_surplus_node = -1
             for _ in range(nodes):
                 curr = -1
@@ -248,9 +142,20 @@ def Interconnection(
                         parent_line[nxt] = line
 
             if best_surplus_node == -1:
-                # Target node n cannot reach any remaining surplus; mark negative to skip in outer loop
-                Fillt[n] = -Fillt[n]
-                has_unreachable = True
+                # Transitive unreachability pruning: every node visited during this failed backward search
+                # had an available path into n and therefore cannot reach any surplus node either.
+                has_other_fill = False
+                for i in range(nodes):
+                    if visited[i]:
+                        if Fillt[i] > TOLERANCE:
+                            Fillt[i] = -Fillt[i]
+                            has_unreachable = True
+                    elif Fillt[i] > TOLERANCE:
+                        has_other_fill = True
+                if not has_other_fill:
+                    if has_unreachable:
+                        _restore_unmet_fills(Fillt, nodes)
+                    return
                 break
 
             # 6. Single-pass path reconstruction and bottleneck evaluation from sender to target n
@@ -293,17 +198,19 @@ def Interconnection(
                 is_fwd = sender == solution.static.network[line, 0]
                 edge_e = eff_fwd[line] if is_fwd else eff_rev[line]
 
-                _apply_line_flow_step(
+                Importt[sender] -= current_flow
+                Importt[receiver] += current_flow * edge_e
+
+                if is_fwd:
+                    netflowt[line] += current_flow * edge_e if netflowt[line] < -TOLERANCE else current_flow
+                else:
+                    netflowt[line] -= current_flow * edge_e if netflowt[line] > TOLERANCE else current_flow
+
+                _update_line_dir_state(
                     line,
-                    sender,
-                    receiver,
-                    is_fwd,
-                    current_flow,
-                    edge_e,
+                    netflowt[line],
                     solution.static.line_efficiencies[line],
                     solution.assets.Clines[line],
-                    netflowt,
-                    Importt,
                     cap_fwd,
                     cap_rev,
                     eff_fwd,
@@ -314,11 +221,6 @@ def Interconnection(
                 new_eff = eff_fwd[line] if is_fwd else eff_rev[line]
                 if new_cap < TOLERANCE or new_eff != edge_e:
                     tree_valid = False
-
-                if cap_fwd[line] >= TOLERANCE and eff_fwd[line] > max_edge_eff:
-                    max_edge_eff = eff_fwd[line]
-                if cap_rev[line] >= TOLERANCE and eff_rev[line] > max_edge_eff:
-                    max_edge_eff = eff_rev[line]
 
                 current_flow *= edge_e
 

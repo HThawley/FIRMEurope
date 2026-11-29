@@ -132,11 +132,11 @@ def UpdateRollingDeficits(solution, t):
             rolling_deficits[n] += min(def_t, unused_dis_p)
 
         if rolling_deficits[n] > TOLERANCE:
-            max_deliv_p = 0.0
+            max_deliv_e = 0.0
             for s in range(nstor):
                 rem_e = max(0.0, solution.assets.CstorageE[n, s] - solution.operations.storage_max_future[n, s])
-                max_deliv_p += rem_e * solution.static.storage_discha_eff[s] / res
-            rolling_deficits[n] = min(rolling_deficits[n], max_deliv_p)
+                max_deliv_e += rem_e * solution.static.storage_discha_eff[s]
+            rolling_deficits[n] = min(rolling_deficits[n], max_deliv_e / res)
 
             if rolling_deficits[n] > TOLERANCE:
                 has_rolling_def = True
@@ -160,7 +160,7 @@ def SetupPrechargePools(solution, t):
             solution.operations.precharge_flag[n, s] = False
             solution.operations.charge_max_t[n, s] = 0.0
 
-        if rolling_deficits[n] > TOLERANCE:
+        if rolling_deficits[n] > TOLERANCE and solution.operations.Mdeficit[t, n] <= TOLERANCE:
             remaining_fill = rolling_deficits[n]
             for s in range(solution.static.nstor - 1, -1, -1):  # Shortest duration first
                 headroom = GetReverseStorageHeadroom(solution, t, n, s)
@@ -344,6 +344,8 @@ def TricklePeak(solution, t):
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def GetReverseStorageHeadroom(solution, t, n, s):
     """Calculates headroom during Backward Sweeps based on tracked future bounds"""
+    if solution.operations.Mdischarge[t, n, s] > TOLERANCE:
+        return 0.0
     max_e_power = (
         (solution.assets.CstorageE[n, s] - solution.operations.storage_max_future[n, s])
         / solution.static.storage_charge_eff[s]
