@@ -153,10 +153,20 @@ def NetworkDispatchPeakTier(solution, t, k):
     working_buffer = solution.operations.surplus_buffer
     working_buffer_orig = solution.operations.surplus_orig
 
+    rem_budget_p = (
+        1e18
+        if k == 2
+        else max(
+            0.0,
+            solution.operations.remaining_peak_budget[solution.static.year_of_interval[t], k]
+            / solution.static.resolution,
+        )
+    )
     has_headroom = False
     for n in range(nodes):
-        hr = GetPeakHeadroom(solution, t, n, k)
+        hr = min(GetPeakHeadroom(solution, t, n, k), rem_budget_p)
         working_buffer[n] = hr
+        rem_budget_p -= hr
         if hr > TOLERANCE:
             has_headroom = True
 

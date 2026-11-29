@@ -169,6 +169,10 @@ def build_test_solution(
     sol.operations.Mhyd_spill.fill(0.0)
     sol.operations.Mpeak.fill(0.0)
     sol.operations.remaining_peak_budget.fill(0.0)
+    sol.operations.rolling_deficits.fill(0.0)
+    sol.operations.storage_min_future.fill(0.0)
+    sol.operations.storage_max_future.fill(0.0)
+    sol.operations.hydro_min_future.fill(0.0)
     return sol
 
 

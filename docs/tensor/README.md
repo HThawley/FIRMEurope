@@ -23,7 +23,7 @@ The `firm_ce.tensor` subpackage implements the high-throughput **Tensor Backend*
 - **[`dynamics.py`](./src/firm_ce/tensor/dynamics.py)**: Nodal netload, must-run hydro/open-loop PHES floors, local storage charging/discharging, SOC updates (`UpdateSOCt`), and annual flexible fuel budget management.
 - **[`interconnection.py`](./src/firm_ce/tensor/interconnection.py)**: `Interconnection(...)` — greedy maximum-efficiency Dijkstra pathfinding over the CSR transmission graph, accounting for counter-flow loss savings (`1 / eff`) vs forward losses (`eff`).
 - **[`forward_pass.py`](./src/firm_ce/tensor/forward_pass.py)**: `ForwardPassRenewables` (chronological VRE, transmission, storage, and hydro dispatch) and `ForwardPassPeak` (chronological biomass, biogas, and OCGT dispatch).
-- **[`reverse_pass.py`](./src/firm_ce/tensor/reverse_pass.py)**: `ReversePassHydro` and `ReversePassPeak` — backward sweeps through time to precharge storage before deficit blocks using spare storage/hydro/peaker headroom, with stall detection (`WriteOffStalledHydroNodes`).
+- **[`reverse_pass.py`](./src/firm_ce/tensor/reverse_pass.py)**: `ReversePassHydro` and `ReversePassPeak` — backward sweeps through time to precharge storage before deficit blocks using spare storage/hydro/peaker headroom, with physical discharge-power and future-energy-envelope capping (`UpdateRollingDeficits`), deficit-scoped `storage_max_future` tracking, and donor-starvation stall write-off (`WriteOffStalledHydroNodes`).
 - **[`simulation.py`](./src/firm_ce/tensor/simulation.py)**: `Simulate(solution)` — orchestrates the multi-pass sequence with early-exit feasibility checks.
 
 ### 3. [`solution.py`](./src/firm_ce/tensor/solution.py)

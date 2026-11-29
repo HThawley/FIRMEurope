@@ -3,6 +3,23 @@ from numba import njit
 from firm_ce.common.constants import FASTMATH, BOUNDSCHECK, TOLERANCE
 
 
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def _update_line_dir_state(line, netflow_l, line_eff, line_cap, cap_fwd, cap_rev, eff_fwd, eff_rev):
+    if netflow_l < -TOLERANCE:
+        cap_fwd[line] = -netflow_l * line_eff
+        eff_fwd[line] = 1.0 / line_eff
+    else:
+        cap_fwd[line] = line_cap - netflow_l
+        eff_fwd[line] = line_eff
+
+    if netflow_l > TOLERANCE:
+        cap_rev[line] = netflow_l * line_eff
+        eff_rev[line] = 1.0 / line_eff
+    else:
+        cap_rev[line] = line_cap + netflow_l
+        eff_rev[line] = line_eff
+
+
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def Interconnection(
     solution,
@@ -30,21 +47,16 @@ def Interconnection(
         return
 
     for line in range(nhvi):
-        line_eff = solution.static.line_efficiencies[line]
-
-        if netflowt[line] < -TOLERANCE:
-            cap_fwd[line] = -netflowt[line] * line_eff
-            eff_fwd[line] = 1.0 / line_eff
-        else:
-            cap_fwd[line] = solution.assets.Clines[line] - netflowt[line]
-            eff_fwd[line] = line_eff
-
-        if netflowt[line] > TOLERANCE:
-            cap_rev[line] = netflowt[line] * line_eff
-            eff_rev[line] = 1.0 / line_eff
-        else:
-            cap_rev[line] = solution.assets.Clines[line] + netflowt[line]
-            eff_rev[line] = line_eff
+        _update_line_dir_state(
+            line,
+            netflowt[line],
+            solution.static.line_efficiencies[line],
+            solution.assets.Clines[line],
+            cap_fwd,
+            cap_rev,
+            eff_fwd,
+            eff_rev,
+        )
 
     for _ in range(nodes):
         best_n = -1
@@ -85,9 +97,6 @@ def Interconnection(
                 start = solution.static.neigh_offsets[curr]
                 end = solution.static.neigh_offsets[curr + 1]
 
-                if start == end:
-                    continue
-
                 for idx in range(start, end):
                     nxt = solution.static.neigh_neighbors[idx]
                     line = solution.static.neigh_lines[idx]
@@ -116,10 +125,9 @@ def Interconnection(
 
             while curr != n and curr != -1:
                 path_nodes[path_len] = curr
-                nxt = parent_node[curr]
                 path_lines[path_len] = parent_line[curr]
                 path_len += 1
-                curr = nxt
+                curr = parent_node[curr]
 
             max_initial_send = Surplust[best_surplus_node]
             cum_eff = 1.0
@@ -149,7 +157,6 @@ def Interconnection(
             for i in range(path_len):
                 sender = path_nodes[i]
                 line = path_lines[i]
-                line_eff = solution.static.line_efficiencies[line]
                 receiver = parent_node[sender]
 
                 is_fwd = sender == solution.static.network[line, 0]
@@ -159,29 +166,20 @@ def Interconnection(
                 Importt[receiver] += current_flow * edge_e
 
                 if is_fwd:
-                    if netflowt[line] < -TOLERANCE:
-                        netflowt[line] += current_flow * edge_e
-                    else:
-                        netflowt[line] += current_flow
+                    netflowt[line] += current_flow * edge_e if netflowt[line] < -TOLERANCE else current_flow
                 else:
-                    if netflowt[line] > TOLERANCE:
-                        netflowt[line] -= current_flow * edge_e
-                    else:
-                        netflowt[line] -= current_flow
+                    netflowt[line] -= current_flow * edge_e if netflowt[line] > TOLERANCE else current_flow
 
-                if netflowt[line] < -TOLERANCE:
-                    cap_fwd[line] = -netflowt[line] * line_eff
-                    eff_fwd[line] = 1.0 / line_eff
-                else:
-                    cap_fwd[line] = solution.assets.Clines[line] - netflowt[line]
-                    eff_fwd[line] = line_eff
-
-                if netflowt[line] > TOLERANCE:
-                    cap_rev[line] = netflowt[line] * line_eff
-                    eff_rev[line] = 1.0 / line_eff
-                else:
-                    cap_rev[line] = solution.assets.Clines[line] + netflowt[line]
-                    eff_rev[line] = line_eff
+                _update_line_dir_state(
+                    line,
+                    netflowt[line],
+                    solution.static.line_efficiencies[line],
+                    solution.assets.Clines[line],
+                    cap_fwd,
+                    cap_rev,
+                    eff_fwd,
+                    eff_rev,
+                )
 
                 current_flow *= edge_e
 

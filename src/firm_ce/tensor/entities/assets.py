@@ -23,8 +23,6 @@ if JIT_ENABLED:
         ("ChydP", nbfloat[:, :]),
         ("ChydE", nbfloat[:, :]),
         ("Clines", nbfloat[:]),
-        ("Clongdur", nbfloat[:]),
-        ("Cshortdur", nbfloat[:]),
     ]
 else:
     asset_spec = []
@@ -139,12 +137,6 @@ def reset_assets(
         x_idx = static.lines_offset + i
         assets.Clines[i] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
-    for n in range(nodes):
-        # reservoir hydro (h=1), open-loop PHES (s=0), and closed-loop PHES (s=1)
-        assets.Clongdur[n] = assets.ChydP[n, 1] + assets.CstorageP[n, 0] + assets.CstorageP[n, 1]
-        # pondage (h=0), 4 hour (s=2), 2 hour (s=3) batteries
-        assets.Cshortdur[n] = assets.ChydP[n, 0] + assets.CstorageP[n, 2] + assets.CstorageP[n, 3]
-
 
 @jitclass(asset_spec)
 class AssetTensor:
@@ -169,8 +161,6 @@ class AssetTensor:
         self.CstorageP = np.empty((nodes, static.nstor), dtype=npfloat)
         self.CstorageE = np.empty((nodes, static.nstor), dtype=npfloat)
         self.Clines = np.empty(static.nhvi, dtype=npfloat)
-        self.Clongdur = np.empty(nodes, dtype=npfloat)
-        self.Cshortdur = np.empty(nodes, dtype=npfloat)
 
         reset_assets(self, x, static)
 

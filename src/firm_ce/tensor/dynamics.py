@@ -53,13 +53,11 @@ def GetNaiveCurtailDeficit(solution, t):
     for n in range(solution.static.nodes):
         unbal = solution.operations.Munbalanced[t, n]
 
-        # Lock in must-run hydro generation floor
         for h in range(solution.static.nhyd):
             min_hyd = GetHydroMinGen(solution, t, n, h)
             solution.operations.Mhydro[t, n, h] = min_hyd
             unbal -= min_hyd
 
-        # Lock in must-run open-loop PHES (s=0) generation floor & zero remaining storage slots for step t
         min_phes = GetPhesMinGen(solution, t, n)
         solution.operations.Mdischarge[t, n, 0] = min_phes
         solution.operations.Mcharge[t, n, 0] = 0.0
@@ -85,12 +83,68 @@ def GetNaiveCurtailDeficit(solution, t):
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def _charge_local_node(solution, t, n, unbal):
+    """Charges local storage at node n from shortest to longest duration (s = nstor-1 -> 0)."""
+    res = solution.static.resolution
+    for s in range(solution.static.nstor - 1, -1, -1):
+        prev_soc = solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
+        if s == 0:
+            prev_soc += solution.static.TSphes_inflow[t, n]
+
+        charge_cap = (solution.assets.CstorageE[n, s] - prev_soc) / solution.static.storage_charge_eff[s] / res
+        charge_amt = max(0.0, min(-unbal, solution.assets.CstorageP[n, s], charge_cap))
+        solution.operations.Mcharge[t, n, s] = charge_amt
+        unbal += charge_amt
+    return unbal
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def _discharge_local_storage_tiers(solution, t, n, unbal):
+    """Discharges local storage at node n from shortest to longest duration (s = nstor-1 -> 0)."""
+    res = solution.static.resolution
+    for s in range(solution.static.nstor - 1, -1, -1):
+        if solution.operations.Mcharge[t, n, s] > TOLERANCE:
+            continue
+        prev_soc = solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
+        if s == 0:
+            prev_soc += solution.static.TSphes_inflow[t, n]
+
+        rem_p = solution.assets.CstorageP[n, s] - solution.operations.Mdischarge[t, n, s]
+        rem_e = prev_soc * solution.static.storage_discha_eff[s] / res - solution.operations.Mdischarge[t, n, s]
+        discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
+        solution.operations.Mdischarge[t, n, s] += discharge_amt
+        unbal -= discharge_amt
+    return unbal
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def _discharge_local_hydro_tier(solution, t, n, h, unbal):
+    """Discharges local hydro asset h at node n against remaining positive unbal."""
+    res = solution.static.resolution
+    prev_soc = solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
+    inflow_e = solution.static.TShyd_inflow[t, n, h]
+    rem_p = solution.assets.ChydP[n, h] - solution.operations.Mhydro[t, n, h]
+    rem_e = (prev_soc + inflow_e) / res - solution.operations.Mhydro[t, n, h]
+    discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
+    solution.operations.Mhydro[t, n, h] += discharge_amt
+    return unbal - discharge_amt
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def _discharge_local_node(solution, t, n, unbal):
+    """Discharges pondage (h=0) -> storage (s=3..0) -> seasonal reservoir (h=1)."""
+    unbal = _discharge_local_hydro_tier(solution, t, n, 0, unbal)
+    unbal = _discharge_local_storage_tiers(solution, t, n, unbal)
+    unbal = _discharge_local_hydro_tier(solution, t, n, 1, unbal)
+    return unbal
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateLocalChargeDischarge(solution, t):
     """
     Fused local storage charge/discharge pass after initial network curtailment balancing.
     Uses must-run hydro/PHES floors already populated by GetNaiveCurtailDeficit.
     """
-    res = solution.static.resolution
     has_deficit = False
     has_curtail = False
 
@@ -103,19 +157,7 @@ def UpdateLocalChargeDischarge(solution, t):
         )
 
         if unbal < -TOLERANCE:
-            # Charge shortest-duration storage first (bess2h -> bess4h -> clphes/nphes -> olphes)
-            for s in range(solution.static.nstor - 1, -1, -1):
-                prev_soc = (
-                    solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
-                )
-                if s == 0:
-                    prev_soc += solution.static.TSphes_inflow[t, n]
-
-                charge_cap = (solution.assets.CstorageE[n, s] - prev_soc) / solution.static.storage_charge_eff[s] / res
-                charge_amt = max(0.0, min(-unbal, solution.assets.CstorageP[n, s], charge_cap))
-                solution.operations.Mcharge[t, n, s] = charge_amt
-                unbal += charge_amt
-
+            unbal = _charge_local_node(solution, t, n, unbal)
             solution.operations.Mdeficit[t, n] = 0.0
             if unbal < -TOLERANCE:
                 solution.operations.Mcurtail[t, n] = -unbal
@@ -124,44 +166,7 @@ def UpdateLocalChargeDischarge(solution, t):
                 solution.operations.Mcurtail[t, n] = 0.0
 
         elif unbal > TOLERANCE:
-            # Pondage (h=0)
-            h = 0
-            prev_soc = (
-                solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
-            )
-            inflow_e = solution.static.TShyd_inflow[t, n, h]
-            rem_p = solution.assets.ChydP[n, h] - solution.operations.Mhydro[t, n, h]
-            rem_e = (prev_soc + inflow_e) / res - solution.operations.Mhydro[t, n, h]
-            discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
-            solution.operations.Mhydro[t, n, h] += discharge_amt
-            unbal -= discharge_amt
-
-            # Storage: shortest duration first (s=3: bess2h -> s=2: bess4h -> s=1: clphes/nphes -> s=0: olphes)
-            for s in range(solution.static.nstor - 1, -1, -1):
-                prev_soc = (
-                    solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
-                )
-                if s == 0:
-                    prev_soc += solution.static.TSphes_inflow[t, n]
-
-                rem_p = solution.assets.CstorageP[n, s] - solution.operations.Mdischarge[t, n, s]
-                rem_e = prev_soc * solution.static.storage_discha_eff[s] / res - solution.operations.Mdischarge[t, n, s]
-                discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
-                solution.operations.Mdischarge[t, n, s] += discharge_amt
-                unbal -= discharge_amt
-
-            # Reservoir (h=1)
-            h = 1
-            prev_soc = (
-                solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
-            )
-            inflow_e = solution.static.TShyd_inflow[t, n, h]
-            rem_p = solution.assets.ChydP[n, h] - solution.operations.Mhydro[t, n, h]
-            rem_e = (prev_soc + inflow_e) / res - solution.operations.Mhydro[t, n, h]
-            discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
-            solution.operations.Mhydro[t, n, h] += discharge_amt
-            unbal -= discharge_amt
-
+            unbal = _discharge_local_node(solution, t, n, unbal)
             solution.operations.Mcurtail[t, n] = 0.0
             if unbal > TOLERANCE:
                 solution.operations.Mdeficit[t, n] = unbal
@@ -178,39 +183,23 @@ def UpdateLocalChargeDischarge(solution, t):
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateLocalCharge(solution, t):
-    res = solution.static.resolution
     has_deficit = False
     has_curtail = False
 
     for n in range(solution.static.nodes):
         unbal = solution.operations.Munbalanced[t, n]
 
-        # Account for active generation (must-run floors and any prior stage discharges)
         for h in range(solution.static.nhyd):
             unbal -= solution.operations.Mhydro[t, n, h]
         for s in range(solution.static.nstor):
             unbal -= solution.operations.Mdischarge[t, n, s]
-
-        # Wipe local arrays to allow safe recalculation from scratch
-        for s in range(solution.static.nstor):
             solution.operations.Mcharge[t, n, s] = 0.0
+
         solution.operations.Mdeficit[t, n] = 0.0
         solution.operations.Mcurtail[t, n] = 0.0
 
         if unbal < -TOLERANCE:
-            # Charge shortest-duration storage first (bess2h -> bess4h -> clphes/nphes -> olphes)
-            for s in range(solution.static.nstor - 1, -1, -1):
-                prev_soc = (
-                    solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
-                )
-                if s == 0:
-                    prev_soc += solution.static.TSphes_inflow[t, n]
-
-                charge_cap = (solution.assets.CstorageE[n, s] - prev_soc) / solution.static.storage_charge_eff[s] / res
-                charge_amt = max(0.0, min(-unbal, solution.assets.CstorageP[n, s], charge_cap))
-                solution.operations.Mcharge[t, n, s] = charge_amt
-                unbal += charge_amt
-
+            unbal = _charge_local_node(solution, t, n, unbal)
             if unbal < -TOLERANCE:
                 solution.operations.Mcurtail[t, n] = -unbal
                 has_curtail = True
@@ -224,18 +213,15 @@ def UpdateLocalCharge(solution, t):
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateLocalDischarge(solution, t):
-    res = solution.static.resolution
     has_deficit = False
     has_curtail = False
 
     for n in range(solution.static.nodes):
         unbal = solution.operations.Munbalanced[t, n]
 
-        # Unbal must account for any charging that has happened
         for s in range(solution.static.nstor):
             unbal += solution.operations.Mcharge[t, n, s]
 
-        # Initialize discharge arrays to their must-run floors and deduct from unbal
         min_phes = GetPhesMinGen(solution, t, n)
         solution.operations.Mdischarge[t, n, 0] = min_phes
         unbal -= min_phes
@@ -248,44 +234,7 @@ def UpdateLocalDischarge(solution, t):
             unbal -= min_hyd
 
         if unbal > TOLERANCE:
-            # Pondage (h=0)
-            h = 0
-            prev_soc = (
-                solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
-            )
-            inflow_e = solution.static.TShyd_inflow[t, n, h]
-            rem_p = solution.assets.ChydP[n, h] - solution.operations.Mhydro[t, n, h]
-            rem_e = (prev_soc + inflow_e) / res - solution.operations.Mhydro[t, n, h]
-            discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
-            solution.operations.Mhydro[t, n, h] += discharge_amt
-            unbal -= discharge_amt
-
-            # Storage: shortest duration first (s=3: bess2h -> s=2: bess4h -> s=1: clphes/nphes -> s=0: olphes)
-            for s in range(solution.static.nstor - 1, -1, -1):
-                prev_soc = (
-                    solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
-                )
-                if s == 0:
-                    prev_soc += solution.static.TSphes_inflow[t, n]
-
-                rem_p = solution.assets.CstorageP[n, s] - solution.operations.Mdischarge[t, n, s]
-                rem_e = prev_soc * solution.static.storage_discha_eff[s] / res - solution.operations.Mdischarge[t, n, s]
-                discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
-                solution.operations.Mdischarge[t, n, s] += discharge_amt
-                unbal -= discharge_amt
-
-            # Reservoir (h=1)
-            h = 1
-            prev_soc = (
-                solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
-            )
-            inflow_e = solution.static.TShyd_inflow[t, n, h]
-            rem_p = solution.assets.ChydP[n, h] - solution.operations.Mhydro[t, n, h]
-            rem_e = (prev_soc + inflow_e) / res - solution.operations.Mhydro[t, n, h]
-            discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
-            solution.operations.Mhydro[t, n, h] += discharge_amt
-            unbal -= discharge_amt
-
+            unbal = _discharge_local_node(solution, t, n, unbal)
             if unbal > TOLERANCE:
                 solution.operations.Mdeficit[t, n] = unbal
                 solution.operations.Mcurtail[t, n] = 0.0
@@ -399,21 +348,7 @@ def CommitTrickle(solution, t):
             unbal -= solution.operations.Mpeak[t, n, k]
 
         if unbal > TOLERANCE:
-            for s in range(solution.static.nstor - 1, -1, -1):
-                if solution.operations.Mcharge[t, n, s] > TOLERANCE:
-                    continue
-                prev_soc = (
-                    solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
-                )
-                if s == 0:
-                    prev_soc += solution.static.TSphes_inflow[t, n]
-
-                rem_p = solution.assets.CstorageP[n, s] - solution.operations.Mdischarge[t, n, s]
-                rem_e = prev_soc * solution.static.storage_discha_eff[s] / res - solution.operations.Mdischarge[t, n, s]
-                add_dis = max(0.0, min(unbal, rem_p, rem_e))
-                if add_dis > TOLERANCE:
-                    solution.operations.Mdischarge[t, n, s] += add_dis
-                    unbal -= add_dis
+            unbal = _discharge_local_storage_tiers(solution, t, n, unbal)
 
         if unbal > TOLERANCE:
             solution.operations.Mdeficit[t, n] = unbal
@@ -439,9 +374,7 @@ def UpdateSOCt(solution, t):
             prev_soc = (
                 solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
             )
-
             inflow_e = solution.static.TShyd_inflow[t, n, h]
-
             theoretical_soc = prev_soc + inflow_e - (solution.operations.Mhydro[t, n, h] * res)
             solution.operations.Mhyd_spill[t, n, h] = max(0.0, theoretical_soc - solution.assets.ChydE[n, h])
             solution.operations.Mreservoir[t, n, h] = min(solution.assets.ChydE[n, h], theoretical_soc)

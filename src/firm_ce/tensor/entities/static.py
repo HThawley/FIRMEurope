@@ -57,8 +57,6 @@ if JIT_ENABLED:
         ("Bpeak", nbfloat[:, :]),  # annual fuel budget
         # -- Existing Capacity --
         # (nodes,)
-        ("EphP", nbfloat[:]),
-        ("EphE", nbfloat[:]),
         ("Eror", nbfloat[:]),
         ("Enuke", nbfloat[:]),
         # (nhvi,)
@@ -77,19 +75,14 @@ if JIT_ENABLED:
         # -- Topology --
         ("nodes", nbintp),
         ("nhvi", nbintp),
-        ("nnuke", nbintp),
-        ("nnlte", nbintp),
         ("nstor", nbintp),
         ("nhyd", nbintp),
         ("npeak", nbintp),
         # (nodes,)
         ("Nodel_int", nbintp[:]),
-        ("scenario_mask", boolean[:]),
         ("Rnuke_mask", boolean[:]),
         ("Rnlte_mask", boolean[:]),
         ("internal_loss", nbfloat[:]),
-        # (nnuke,)
-        ("Rnuke_Rnlte_mask", boolean[:]),
         # (nhvi,)
         ("network_mask", boolean[:]),
         # (nhvi, 2)
@@ -356,7 +349,6 @@ class StaticTensor:
                 self.TSnlte[:, n] += gen.data
                 counts[5, n] += 1
 
-        self.Rnuke_Rnlte_mask = self.Rnlte_mask[self.Rnuke_mask]
         safe_divide_2d_1d(self.TSpfix, counts[0], self.TSpfix)
         safe_divide_2d_1d(self.TSpsat, counts[1], self.TSpsat)
         safe_divide_2d_1d(self.TSoffw, counts[2], self.TSoffw)
@@ -405,9 +397,6 @@ class StaticTensor:
             self.neigh_lines,
             self.neigh_offsets,
         ) = GenerateTensorNetwork(basic_network, self.Nodel_int)
-
-        self.nnuke = self.Rnuke_mask.sum()
-        self.nnlte = self.Rnlte_mask.sum()
 
         self.costs = CostTensor(
             self.resolution,

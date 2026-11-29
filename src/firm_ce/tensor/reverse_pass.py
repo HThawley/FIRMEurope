@@ -14,17 +14,12 @@ from firm_ce.tensor.interconnection import Interconnection
 STALL_WINDOW = 24  # daily
 STALL_MIN_DELTA = 0.1  # 100 MW
 STALL_PATIENCE = 14  # consecutive stalled windows to count as 'stalled'
-STALL_NODES = 3  # how many stalled nodes to trigger abort
 STALL_CHECKPOINT_SENTINEL = 1e18  # approx inf
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def ReversePassHydro(solution):
-    nodes = solution.static.nodes
-    rolling_deficits = solution.operations.rolling_deficits
-
-    rolling_deficits.fill(0.0)
-
+    solution.operations.rolling_deficits.fill(0.0)
     InitStallTracking(solution)
     intervals_since_stall_check = 0
 
@@ -32,18 +27,11 @@ def ReversePassHydro(solution):
     InitHydroMinFuture(solution, t_1)
     InitStorageMinMaxFuture(solution, t_1)
 
-    for t in range(solution.static.intervals - 1, -1, -1):
+    for t in range(t_1, -1, -1):
         UpdateHydroMinFuture(solution, t)
         UpdateStorageMinMaxFuture(solution, t)
 
-        has_rolling_def = False
-        for n in range(nodes):
-            if solution.operations.Mdeficit[t, n] > TOLERANCE:
-                rolling_deficits[n] += solution.operations.Mdeficit[t, n]
-            if rolling_deficits[n] > TOLERANCE:
-                has_rolling_def = True
-
-        if has_rolling_def:
+        if UpdateRollingDeficits(solution, t):
             has_fill = SetupPrechargePools(solution, t)
             SetupStorageDonors(solution, t)
 
@@ -58,78 +46,109 @@ def ReversePassHydro(solution):
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def ReversePassPeak(solution):
-    nodes = solution.static.nodes
-    rolling_deficits = solution.operations.rolling_deficits
-
-    rolling_deficits.fill(0.0)
-
+    solution.operations.rolling_deficits.fill(0.0)
     InitStallTracking(solution)
     intervals_since_stall_check = 0
 
     t_1 = solution.static.intervals - 1
     InitStorageMinMaxFuture(solution, t_1)
 
-    for t in range(solution.static.intervals - 1, -1, -1):
+    for t in range(t_1, -1, -1):
         UpdateStorageMinMaxFuture(solution, t)
 
-        has_rolling_def = False
-        for n in range(nodes):
-            if solution.operations.Mdeficit[t, n] > TOLERANCE:
-                rolling_deficits[n] += solution.operations.Mdeficit[t, n]
-            if rolling_deficits[n] > TOLERANCE:
-                has_rolling_def = True
-
-        if has_rolling_def:
+        if UpdateRollingDeficits(solution, t):
             if SetupPrechargePools(solution, t):
                 TricklePeak(solution, t)
 
         intervals_since_stall_check += 1
         if intervals_since_stall_check >= STALL_WINDOW:
             intervals_since_stall_check = 0
+            WriteOffStalledHydroNodes(solution)
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def InitHydroMinFuture(solution, t):
     for n in range(solution.static.nodes):
-        solution.operations.hydro_min_future[n, 0] = solution.operations.Mreservoir[t, n, 0]
-        solution.operations.hydro_min_future[n, 1] = solution.operations.Mreservoir[t, n, 1]
+        for h in range(solution.static.nhyd):
+            solution.operations.hydro_min_future[n, h] = solution.operations.Mreservoir[t, n, h]
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def InitStorageMinMaxFuture(solution, t):
     for n in range(solution.static.nodes):
         for s in range(solution.static.nstor):
-            solution.operations.storage_min_future[n, s] = solution.operations.Mstorage[t, n, s]
-            solution.operations.storage_max_future[n, s] = solution.operations.Mstorage[t, n, s]
+            soc = solution.operations.Mstorage[t, n, s]
+            solution.operations.storage_min_future[n, s] = soc
+            solution.operations.storage_max_future[n, s] = soc
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateHydroMinFuture(solution, t):
     for n in range(solution.static.nodes):
-        solution.operations.hydro_min_future[n, 0] = min(
-            solution.operations.hydro_min_future[n, 0], solution.operations.Mreservoir[t, n, 0]
-        )
-        solution.operations.hydro_min_future[n, 1] = min(
-            solution.operations.hydro_min_future[n, 1], solution.operations.Mreservoir[t, n, 1]
-        )
+        for h in range(solution.static.nhyd):
+            solution.operations.hydro_min_future[n, h] = min(
+                solution.operations.hydro_min_future[n, h], solution.operations.Mreservoir[t, n, h]
+            )
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateStorageMinMaxFuture(solution, t):
     for n in range(solution.static.nodes):
+        has_active_def = solution.operations.rolling_deficits[n] > TOLERANCE
         for s in range(solution.static.nstor):
+            soc = solution.operations.Mstorage[t, n, s]
             solution.operations.storage_min_future[n, s] = min(
-                solution.operations.storage_min_future[n, s], solution.operations.Mstorage[t, n, s]
+                solution.operations.storage_min_future[n, s], soc
             )
-            solution.operations.storage_max_future[n, s] = max(
-                solution.operations.storage_max_future[n, s], solution.operations.Mstorage[t, n, s]
-            )
+            if has_active_def:
+                solution.operations.storage_max_future[n, s] = max(
+                    solution.operations.storage_max_future[n, s], soc
+                )
+            else:
+                solution.operations.storage_max_future[n, s] = soc
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def UpdateRollingDeficits(solution, t):
+    """
+    Accrues nodal deficits into rolling_deficits with two exact physical caps:
+    1. Paradigm B (Power Cap): New deficit accrued at step t is bounded by the node's
+       unused storage discharge power capacity at step t.
+    2. Paradigm A (Energy Envelope Cap): Total rolling deficit is bounded by the node's
+       remaining future deliverable storage energy headroom (CstorageE - storage_max_future).
+    """
+    nodes = solution.static.nodes
+    nstor = solution.static.nstor
+    res = solution.static.resolution
+    rolling_deficits = solution.operations.rolling_deficits
+    has_rolling_def = False
+
+    for n in range(nodes):
+        def_t = solution.operations.Mdeficit[t, n]
+        if def_t > TOLERANCE:
+            unused_dis_p = 0.0
+            for s in range(nstor):
+                unused_dis_p += max(0.0, solution.assets.CstorageP[n, s] - solution.operations.Mdischarge[t, n, s])
+            rolling_deficits[n] += min(def_t, unused_dis_p)
+
+        if rolling_deficits[n] > TOLERANCE:
+            max_deliv_p = 0.0
+            for s in range(nstor):
+                rem_e = max(0.0, solution.assets.CstorageE[n, s] - solution.operations.storage_max_future[n, s])
+                max_deliv_p += rem_e * solution.static.storage_discha_eff[s] / res
+            rolling_deficits[n] = min(rolling_deficits[n], max_deliv_p)
+
+            if rolling_deficits[n] > TOLERANCE:
+                has_rolling_def = True
+            else:
+                rolling_deficits[n] = 0.0
+
+    return has_rolling_def
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def SetupPrechargePools(solution, t):
     nodes = solution.static.nodes
-
     rolling_deficits = solution.operations.rolling_deficits
     node_precharge_fill = solution.operations.fill_buffer
 
@@ -150,9 +169,7 @@ def SetupPrechargePools(solution, t):
                     solution.operations.precharge_flag[n, s] = True
 
                     rt_eff = solution.static.storage_charge_eff[s] * solution.static.storage_discha_eff[s]
-                    headroom *= rt_eff
-
-                    allocated_deficit = min(remaining_fill, headroom)
+                    allocated_deficit = min(remaining_fill, headroom * rt_eff)
                     required_generation = allocated_deficit / rt_eff
 
                     solution.operations.charge_max_t[n, s] = required_generation
@@ -223,7 +240,7 @@ def DrainHydroDonors(solution, t, n, transfer_amount):
     res = solution.static.resolution
     hydro_headroom = solution.operations.hydro_headroom
 
-    for h in (0, 1):
+    for h in range(solution.static.nhyd):
         allocated = min(transfer_amount, hydro_headroom[n, h])
         solution.operations.Mhydro[t, n, h] += allocated
         hydro_headroom[n, h] -= allocated
@@ -263,7 +280,7 @@ def TrickleStorageHydro(solution, t):  # noqa: C901
     hydro_headroom.fill(0.0)
 
     for n in range(nodes):
-        for h in (0, 1):
+        for h in range(solution.static.nhyd):
             energy_headroom = solution.operations.hydro_min_future[n, h] / res
             power_headroom = solution.assets.ChydP[n, h] - solution.operations.Mhydro[t, n, h]
             available = max(0.0, min(energy_headroom, power_headroom))
@@ -318,7 +335,7 @@ def TrickleStorageHydro(solution, t):  # noqa: C901
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def TricklePeak(solution, t):
     for k in range(solution.static.npeak):
-        if not any_gt_1d(solution.operations.fill_buffer, 1e-6):
+        if not any_gt_1d(solution.operations.fill_buffer, TOLERANCE):
             break
         LocalTrickleTier(solution, t, k)
         NetworkTrickleTier(solution, t, k)
@@ -369,37 +386,6 @@ def WriteOffStalledHydroNodes(solution):
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
-def CheckNodeStalls(solution):
-    rolling_deficits = solution.operations.rolling_deficits
-    checkpoint = solution.operations.stall_checkpoint
-    counter = solution.operations.stall_counter
-
-    deficient_nodes = 0
-    stalled_nodes = 0
-
-    for n in range(solution.static.nodes):
-        if rolling_deficits[n] > TOLERANCE:
-            deficient_nodes += 1
-
-            if rolling_deficits[n] <= checkpoint[n] - STALL_MIN_DELTA:
-                counter[n] = 0
-            else:
-                counter[n] += 1
-
-            if counter[n] >= STALL_PATIENCE:
-                stalled_nodes += 1
-        else:
-            counter[n] = 0
-
-        checkpoint[n] = rolling_deficits[n]
-
-    if deficient_nodes == 0:
-        return False
-
-    return stalled_nodes >= STALL_NODES
-
-
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateDynamics(solution):
     for t in range(solution.static.intervals):
         UpdateUnbalancedt(solution, t)
@@ -410,20 +396,16 @@ def UpdateDynamics(solution):
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def LocalTrickleTier(solution, t, k):
     nodes = solution.static.nodes
-    surplus = solution.operations.surplus_buffer
     node_precharge_fill = solution.operations.fill_buffer
 
-    surplus.fill(0.0)
     for n in range(nodes):
-        surplus[n] = GetPeakHeadroom(solution, t, n, k)
-
-    for n in range(nodes):
-        transfer = min(surplus[n], node_precharge_fill[n])
-        if transfer > 1e-6:
-            surplus[n] -= transfer
-            node_precharge_fill[n] -= transfer
-            DispatchPeak(solution, t, n, k, transfer)
-            FillPrechargers(solution, t, n, transfer)
+        if node_precharge_fill[n] > TOLERANCE:
+            avail = GetPeakHeadroom(solution, t, n, k)
+            transfer = min(avail, node_precharge_fill[n])
+            if transfer > TOLERANCE:
+                node_precharge_fill[n] -= transfer
+                DispatchPeak(solution, t, n, k, transfer)
+                FillPrechargers(solution, t, n, transfer)
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
@@ -434,7 +416,27 @@ def NetworkTrickleTier(solution, t, k):
     node_precharge_fill = solution.operations.fill_buffer
     precharge_fill_orig = solution.operations.fill_orig
 
-    if not (any_gt_1d(surplus, 1e-6) and any_gt_1d(node_precharge_fill, 1e-6)):
+    if not any_gt_1d(node_precharge_fill, TOLERANCE):
+        return
+
+    rem_budget_p = (
+        1e18
+        if k == 2
+        else max(
+            0.0,
+            solution.operations.remaining_peak_budget[solution.static.year_of_interval[t], k]
+            / solution.static.resolution,
+        )
+    )
+    has_surplus = False
+    for n in range(nodes):
+        hr = min(GetPeakHeadroom(solution, t, n, k), rem_budget_p)
+        surplus[n] = hr
+        rem_budget_p -= hr
+        if hr > TOLERANCE:
+            has_surplus = True
+
+    if not has_surplus:
         return
 
     surplus_orig[:] = surplus
@@ -450,9 +452,9 @@ def NetworkTrickleTier(solution, t, k):
 
     for n in range(nodes):
         exports = surplus_orig[n] - surplus[n]
-        if exports > 1e-6:
+        if exports > TOLERANCE:
             DispatchPeak(solution, t, n, k, exports)
 
         imports = precharge_fill_orig[n] - node_precharge_fill[n]
-        if imports > 1e-6:
+        if imports > TOLERANCE:
             FillPrechargers(solution, t, n, imports)

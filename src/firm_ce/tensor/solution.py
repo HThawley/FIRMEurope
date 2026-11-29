@@ -313,10 +313,9 @@ def EvaluateTensor(
     if solution.feasible:
         solution.penalties = 0.0
         solution.estimated_deficit = 0.0
-        CalculateCost(solution)
     else:
         solution.penalties = solution.estimated_deficit
-        CalculateCost(solution)
+    CalculateCost(solution)
     solution.evaluated = True
 
 
