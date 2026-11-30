@@ -353,38 +353,38 @@ class ValidationTensor(_BaseValidation):
     def check_dispatch_limits(self) -> bool:
         passed = True
         o, a, static = self.solution.operations, self.solution.assets, self.solution.static
-        nodes, nodel = static.nodes, self.scenario.Nodel
+        nodes, nodel = static.N_nodes, self.scenario.Nodel
 
         traces_2d = {
-            "pfix": (o.Mpfix, a.Cpfix),
-            "psat": (o.Mpsat, a.Cpsat),
-            "offw": (o.Moffw, a.Coffw),
-            "onsw": (o.Monsw, a.Consw),
-            "nuke": (o.Mnuke, a.Cnuke),
+            "pfix": (o.P_pfix, a.C_pfix),
+            "psat": (o.P_psat, a.C_psat),
+            "offw": (o.P_offw, a.C_offw),
+            "onsw": (o.P_onsw, a.C_onsw),
+            "nuke": (o.P_nuke, a.C_nuke),
         }
         for name, (trace, capacity) in traces_2d.items():
             for n in range(nodes):
                 passed &= self._check_1d_trace(trace[:, n], capacity[n], f"Generator ({name}) at {nodel[n]}")
 
-        for s in range(static.nstor):
+        for s in range(static.N_stor):
             sname = TENSOR_STOR_NAMES.get(s, f"stor_{s}")
             for n in range(nodes):
                 passed &= self._check_1d_trace(
-                    o.Mdischarge[:, n, s], a.CstorageP[n, s], f"Storage discharge ({sname}) at {nodel[n]}"
+                    o.P_discharge[:, n, s], a.C_stor_P[n, s], f"Storage discharge ({sname}) at {nodel[n]}"
                 )
                 passed &= self._check_1d_trace(
-                    o.Mcharge[:, n, s], a.CstorageP[n, s], f"Storage charge ({sname}) at {nodel[n]}"
+                    o.P_charge[:, n, s], a.C_stor_P[n, s], f"Storage charge ({sname}) at {nodel[n]}"
                 )
 
-        for s in range(static.nhyd):
+        for s in range(static.N_hyd):
             hname = TENSOR_HYD_NAMES.get(s, f"hyd_{s}")
             for n in range(nodes):
-                passed &= self._check_1d_trace(o.Mhydro[:, n, s], a.ChydP[n, s], f"Hydro ({hname}) at {nodel[n]}")
+                passed &= self._check_1d_trace(o.P_hyd[:, n, s], a.C_hyd_P[n, s], f"Hydro ({hname}) at {nodel[n]}")
 
-        for s in range(static.npeak):
+        for s in range(static.N_peak):
             pname = TENSOR_PEAK_NAMES.get(s, f"peak_{s}")
             for n in range(nodes):
-                passed &= self._check_1d_trace(o.Mpeak[:, n, s], a.Cpeak[n, s], f"Generator ({pname}) at {nodel[n]}")
+                passed &= self._check_1d_trace(o.P_peak[:, n, s], a.C_peak[n, s], f"Generator ({pname}) at {nodel[n]}")
 
         return passed
 
@@ -393,13 +393,13 @@ class ValidationTensor(_BaseValidation):
         o, a, s = self.solution.operations, self.solution.assets, self.solution.static
         nodel = self.scenario.Nodel
 
-        for i in range(s.nhvi):
+        for i in range(s.N_hvi):
             start, end = s.network[i, 0], s.network[i, 1]
-            abs_flow = np.abs(o.Tnetflow[:, i])
-            if np.any(abs_flow > a.Clines[i] + VALIDATION_TOL):
-                exc = np.maximum(abs_flow - a.Clines[i] - VALIDATION_TOL, 0)
+            abs_flow = np.abs(o.P_netflow[:, i])
+            if np.any(abs_flow > a.C_lines[i] + VALIDATION_TOL):
+                exc = np.maximum(abs_flow - a.C_lines[i] - VALIDATION_TOL, 0)
                 max_v, count, t1, t2 = get_exceedance_stats(exc)
-                direction = "→" if o.Tnetflow[t2, i] > 0 else "←"
+                direction = "→" if o.P_netflow[t2, i] > 0 else "←"
                 self._log(
                     f"Line {nodel[start]} {direction} {nodel[end]} net flow exceeds capacity by up to {max_v:.4f}. "
                     f"Found: {count}. First at t={t1}. Largest at t={t2}."
@@ -413,21 +413,21 @@ class ValidationTensor(_BaseValidation):
         nodel = self.scenario.Nodel
 
         total_gen = (
-            o.Mpfix
-            + o.Mpsat
-            + o.Moffw
-            + o.Monsw
-            + o.Mnuke
-            + np.sum(o.Mpeak, axis=2)
-            + np.sum(o.Mdischarge, axis=2)
-            + np.sum(o.Mhydro, axis=2)
-            + s.Mror
+            o.P_pfix
+            + o.P_psat
+            + o.P_offw
+            + o.P_onsw
+            + o.P_nuke
+            + np.sum(o.P_peak, axis=2)
+            + np.sum(o.P_discharge, axis=2)
+            + np.sum(o.P_hyd, axis=2)
+            + s.P_ror
         )
-        total_load = (s.Mload / (1.0 - s.internal_loss)) + np.sum(o.Mcharge, axis=2)
-        nodal_balance = total_gen + o.Mimport - total_load
-        expected_balance = o.Mcurtail - o.Mdeficit
+        total_load = (s.P_load / (1.0 - s.internal_loss)) + np.sum(o.P_charge, axis=2)
+        nodal_balance = total_gen + o.P_import - total_load
+        expected_balance = o.P_curtail - o.P_deficit
 
-        for n in range(s.nodes):
+        for n in range(s.N_nodes):
             exc = np.maximum(np.abs(nodal_balance[:, n] - expected_balance[:, n]) - VALIDATION_TOL, 0)
             if np.any(exc > 0):
                 max_v, count, t1, t2 = get_exceedance_stats(exc)
@@ -441,20 +441,20 @@ class ValidationTensor(_BaseValidation):
     def check_storage_limits(self) -> bool:
         passed = True
         o, a, static = self.solution.operations, self.solution.assets, self.solution.static
-        nodes, nodel = static.nodes, self.scenario.Nodel
+        nodes, nodel = static.N_nodes, self.scenario.Nodel
 
-        for s in range(static.nstor):
+        for s in range(static.N_stor):
             sname = TENSOR_STOR_NAMES.get(s, f"stor_{s}")
             for n in range(nodes):
                 passed &= self._check_1d_trace(
-                    o.Mstorage[:, n, s], a.CstorageE[n, s], f"Storage SOC ({sname}) at {nodel[n]}"
+                    o.Soc_stor[:, n, s], a.C_stor_E[n, s], f"Storage SOC ({sname}) at {nodel[n]}"
                 )
 
-        for s in range(static.nhyd):
+        for s in range(static.N_hyd):
             hname = TENSOR_HYD_NAMES.get(s, f"hyd_{s}")
             for n in range(nodes):
                 passed &= self._check_1d_trace(
-                    o.Mreservoir[:, n, s], a.ChydE[n, s], f"Hydro SOC ({hname}) at {nodel[n]}"
+                    o.Soc_hyd[:, n, s], a.C_hyd_E[n, s], f"Hydro SOC ({hname}) at {nodel[n]}"
                 )
         return passed
 
@@ -463,21 +463,21 @@ class ValidationTensor(_BaseValidation):
         s, o, a = self.solution.static, self.solution.operations, self.solution.assets
         nodel = self.scenario.Nodel
 
-        expected_delta = (o.Mcharge[1:] * s.storage_charge_eff) - (o.Mdischarge[1:] / s.storage_discha_eff)
+        expected_delta = (o.P_charge[1:] * s.Eff_stor_chg) - (o.P_discharge[1:] / s.Eff_stor_dis)
         phes_inflows = np.zeros_like(expected_delta)
-        phes_inflows[:, :, 0] = s.TSphes_inflow[1:]
+        phes_inflows[:, :, 0] = s.Infl_phes[1:]
 
         expected_energy = np.clip(
-            o.Mstorage[:-1] + (expected_delta * s.resolution) + phes_inflows,
+            o.Soc_stor[:-1] + (expected_delta * s.resolution) + phes_inflows,
             0.0,
-            np.expand_dims(a.CstorageE, axis=0),
+            np.expand_dims(a.C_stor_E, axis=0),
         )
 
-        for stor_idx in range(s.nstor):
+        for stor_idx in range(s.N_stor):
             sname = TENSOR_STOR_NAMES.get(stor_idx, f"stor_{stor_idx}")
-            for n in range(s.nodes):
+            for n in range(s.N_nodes):
                 exc = np.maximum(
-                    np.abs(o.Mstorage[1:, n, stor_idx] - expected_energy[:, n, stor_idx]) - VALIDATION_TOL, 0
+                    np.abs(o.Soc_stor[1:, n, stor_idx] - expected_energy[:, n, stor_idx]) - VALIDATION_TOL, 0
                 )
                 if np.any(exc > 0):
                     max_v, count, _, t2 = get_exceedance_stats(exc)
@@ -492,14 +492,14 @@ class ValidationTensor(_BaseValidation):
         passed = True
         o, s = self.solution.operations, self.solution.static
 
-        if np.any(o.remaining_peak_budget < -VALIDATION_TOL):
-            max_v, count, _, _ = get_exceedance_stats(np.maximum(-o.remaining_peak_budget - VALIDATION_TOL, 0))
+        if np.any(o.W_rem_peak_budget < -VALIDATION_TOL):
+            max_v, count, _, _ = get_exceedance_stats(np.maximum(-o.W_rem_peak_budget - VALIDATION_TOL, 0))
             self._log(f"Fuel limits dropped below 0 by up to {max_v:.4f}. Found: {count}.")
             passed = False
 
-        total_peak_consumption = np.sum(o.Mpeak, axis=(0, 1)) * s.resolution
-        if np.any(total_peak_consumption[: s.npeak - 1] > np.sum(s.Bpeak, axis=0) + VALIDATION_TOL):
-            exc = np.maximum(total_peak_consumption[: s.npeak - 1] - np.sum(s.Bpeak, axis=0) - VALIDATION_TOL, 0)
+        total_peak_consumption = np.sum(o.P_peak, axis=(0, 1)) * s.resolution
+        if np.any(total_peak_consumption[: s.N_peak - 1] > np.sum(s.B_peak, axis=0) + VALIDATION_TOL):
+            exc = np.maximum(total_peak_consumption[: s.N_peak - 1] - np.sum(s.B_peak, axis=0) - VALIDATION_TOL, 0)
             max_v, count, _, t2 = get_exceedance_stats(exc)
             self._log(
                 f"Total fuel budget depleted below minimum thresholds by up to {max_v:.4f}. "

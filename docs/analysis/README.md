@@ -31,4 +31,7 @@ The `firm_ce.analysis` subpackage contains all **headless** (non-plotting) post-
 - **`class EnsembleDataset`**: Chunked memory-mapped loader for `population.bin` / `.csv` and `details.bin` / `.csv` that filters feasible near-optimal solutions and projects them into unit-type and composite capacity DataFrames (`df_abs`, `df_rel`) via `TechTaxonomy`.
 
 ### 6. [`cost_uncertainty.py`](./src/firm_ce/analysis/cost_uncertainty.py)
-- **`class MCConfig`, `build_component_matrix`, `monte_carlo`, `run_monte_carlo`**: Decomposes evaluated `SolutionTensor` alternatives into linear cost components (`$/yr`), verifies exact reproduction of `CalculateCost`, and evaluates thousands of common-random-number cost multiplier draws via a single matrix multiplication (`M @ comp.T`) without re-simulating dispatch.
+- **`class MCConfig`, `build_component_matrix`, `monte_carlo`, `run_monte_carlo`**: Decomposes evaluated `SolutionTensor` alternatives into linear cost components (`$/yr` using `C_*`, `Cnew_*`, `F_*`, `V_*`), verifies exact reproduction of `CalculateCost`, and evaluates thousands of common-random-number cost multiplier draws via a single matrix multiplication (`M @ comp.T`) without re-simulating dispatch.
+
+### 7. [`mga4all.py`](./src/firm_ce/analysis/mga4all.py)
+- **`class MGA4AllConfig`, `class MGA4AllExporter`, `export_to_mga4all`**: Converts evaluated scalar `Solution` or `SolutionTensor` instance(s) into the four standard CSV tables (`node_coordinates.csv`, `tech_parameters.csv`, `capacity_values.csv`, and `flow_timeseries_alternative_{i}.csv`) required by the external `mga4all` interactive explorer.

@@ -8,11 +8,11 @@ The `firm_ce.common` subpackage is the foundational layer of the codebase with z
 ## Module Breakdown
 
 ### 1. [`constants.py`](./src/firm_ce/common/constants.py)
-- **`JIT_ENABLED`**: Boolean controlling whether Numba JIT compilation is active (`True` by default).
-- **`FASTMATH`, `BOUNDSCHECK`, `PARALLEL`, `INLINE`**: Compiler flags passed to `@njit`.
-- **`NUM_THREADS`**: Thread count read from `NUMBA_NUM_THREADS` environment variable or CPU core count.
-- **`PRECISION`**: Floating-point precision (`"float32"` or `"float64"`).
-- **`TOLERANCE`, `VALIDATION_TOL`, `PENALTY_MULTIPLIER`, `LEAPDAYS`, `SAVE_POPULATION`**: Numerical tolerances and simulation constants.
+- **`JIT_ENABLED`**: Boolean controlling whether Numba JIT compilation is active (`True` by default), with `NUMBA_THREADING_LAYER` defaulting to `"workqueue"`.
+- **`BITDEPTH`**: Numerical bit-depth (`32` or `64`, default `32`), defining `EPSILON_FLOAT`, `NP_FLOAT_MAX`, `NP_FLOAT_MIN`, `NP_INT_MAX`, and setting `MGA_USE_32BIT="1"` when `BITDEPTH == 32`.
+- **`FASTMATH`, `BOUNDSCHECK`**: Compiler flags passed to `@njit`.
+- **`NUM_THREADS`**: Thread count read from the `NUM_THREADS` environment variable or `os.cpu_count()`.
+- **`TOLERANCE`, `VALIDATION_TOL`, `PENALTY_MULTIPLIER`, `LEAPDAYS`, `SAVE_POPULATION`, `DEBUG`**: Numerical tolerances and simulation constants.
 
 ### 2. [`typing.py`](./src/firm_ce/common/typing.py)
 - Defines precision-aware Numba and NumPy scalar/array types (`nbfloat`, `npfloat`, `nbint`, `npint`, `nbintp`, `npintp`, `boolean`, `unicode_type`) and Numba container types (`DictType`, `ListType`, `UniTuple`, `TypedDict`, `TypedList`) with fallback stubs when `JIT_ENABLED = False`.

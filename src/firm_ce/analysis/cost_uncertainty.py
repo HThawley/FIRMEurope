@@ -49,7 +49,7 @@ class MCConfig:
 def _summarise(sol) -> dict:
     a, E, s = sol.assets, sol.nodal_energy, sol.static
     c = s.costs
-    nodes = s.nodes
+    nodes = s.N_nodes
 
     p_aa = np.zeros(nodes, dtype=np.float64)
     e_aa = np.zeros(nodes, dtype=np.float64)
@@ -58,27 +58,27 @@ def _summarise(sol) -> dict:
     clphes_gen = np.zeros(nodes, dtype=np.float64)
 
     for n in range(nodes):
-        pa, ea, pe, ee = apportion_new_phes(a.CnphP[n], a.CnphE[n], c.E_aa_max[n])
+        pa, ea, pe, ee = apportion_new_phes(a.Cnew_phes_P[n], a.Cnew_phes_E[n], c.E_aa_max[n])
         p_aa[n], e_aa[n], p_e[n], e_e[n] = pa, ea, pe, ee
         if p_aa[n] > 0.0:
-            clphes_gen[n] = (sol.nodal_aaph_gen[n] / p_aa[n]) * s.EstorageP[n, 1]
+            clphes_gen[n] = (sol.nodal_aaph_gen[n] / p_aa[n]) * s.Ex_stor_P[n, 1]
         elif p_e[n] > 0.0:
-            clphes_gen[n] = (sol.nodal_eph_gen[n] / p_e[n]) * s.EstorageP[n, 1]
+            clphes_gen[n] = (sol.nodal_eph_gen[n] / p_e[n]) * s.Ex_stor_P[n, 1]
 
     return dict(
-        Cpfix=a.Cpfix.copy(),
-        Cpsat=a.Cpsat.copy(),
-        Coffw=a.Coffw.copy(),
-        Consw=a.Consw.copy(),
-        Cpeak=a.Cpeak.copy(),
-        Cnuke=a.Cnuke.copy(),
-        Cnlte=a.Cnlte.copy(),
-        Caa_phP=p_aa,
-        Caa_phE=e_aa,
-        Ce_phP=p_e,
-        Ce_phE=e_e,
-        CstorageP=a.CstorageP.copy(),
-        Clines=a.Clines.copy(),
+        C_pfix=a.C_pfix.copy(),
+        C_psat=a.C_psat.copy(),
+        C_offw=a.C_offw.copy(),
+        C_onsw=a.C_onsw.copy(),
+        C_peak=a.C_peak.copy(),
+        C_nuke=a.C_nuke.copy(),
+        C_nlte=a.C_nlte.copy(),
+        C_aa_phes_P=p_aa,
+        C_aa_phes_E=e_aa,
+        C_e_phes_P=p_e,
+        C_e_phes_E=e_e,
+        C_stor_P=a.C_stor_P.copy(),
+        C_lines=a.C_lines.copy(),
         E=E.copy(),
         aaph_gen=sol.nodal_aaph_gen.copy(),
         eph_gen=sol.nodal_eph_gen.copy(),
@@ -99,29 +99,29 @@ def cost_terms(q: dict, static) -> list[tuple[str, np.ndarray]]:
 
     return [
         # ---- fixed (capacity x $/unit) ----
-        ("F_pfix", f(q["Cpfix"]) * f(c.Fpfix)),
-        ("F_psat", f(q["Cpsat"]) * f(c.Fpsat)),
-        ("F_offw", f(q["Coffw"]) * f(c.Foffw)),
-        ("F_onsw", f(q["Consw"]) * f(c.Fonsw)),
-        ("F_biog", f(q["Cpeak"][:, 1]) * f(c.Fbiog)),
-        ("F_biom", f(q["Cpeak"][:, 0]) * f(c.Fbiom)),
-        ("F_gas", f(q["Cpeak"][:, 2]) * f(c.Fgas)),
-        ("F_nuke", f(q["Cnuke"] - q["Cnlte"]) * f(c.Fnuke)),
-        ("F_nlte", f(q["Cnlte"]) * f(c.Fnlte)),
-        ("F_aa_phP", f(q["Caa_phP"]) * f(c.Faa_phP)),
-        ("F_aa_phE", f(q["Caa_phE"]) * f(c.Faa_phE)),
-        ("F_e_phP", f(q["Ce_phP"]) * f(c.Fe_phP)),
-        ("F_e_phE", f(q["Ce_phE"]) * f(c.Fe_phE)),
-        ("F_b4P", f(q["CstorageP"][:, 2]) * f(c.Fb4P)),
-        ("F_b2P", f(q["CstorageP"][:, 3]) * f(c.Fb2P)),
-        ("F_lines", f(q["Clines"]) * f(c.Flines)),
+        ("F_pfix", f(q["C_pfix"]) * f(c.F_pfix)),
+        ("F_psat", f(q["C_psat"]) * f(c.F_psat)),
+        ("F_offw", f(q["C_offw"]) * f(c.F_offw)),
+        ("F_onsw", f(q["C_onsw"]) * f(c.F_onsw)),
+        ("F_biog", f(q["C_peak"][:, 1]) * f(c.F_biog)),
+        ("F_biom", f(q["C_peak"][:, 0]) * f(c.F_biom)),
+        ("F_ocgt", f(q["C_peak"][:, 2]) * f(c.F_ocgt)),
+        ("F_nuke", f(q["C_nuke"] - q["C_nlte"]) * f(c.F_nuke)),
+        ("F_nlte", f(q["C_nlte"]) * f(c.F_nlte)),
+        ("F_aa_phes_P", f(q["C_aa_phes_P"]) * f(c.F_aa_phes_P)),
+        ("F_aa_phes_E", f(q["C_aa_phes_E"]) * f(c.F_aa_phes_E)),
+        ("F_e_phes_P", f(q["C_e_phes_P"]) * f(c.F_e_phes_P)),
+        ("F_e_phes_E", f(q["C_e_phes_E"]) * f(c.F_e_phes_E)),
+        ("F_b4_P", f(q["C_stor_P"][:, 2]) * f(c.F_b4_P)),
+        ("F_b2_P", f(q["C_stor_P"][:, 3]) * f(c.F_b2_P)),
+        ("F_lines", f(q["C_lines"]) * f(c.F_lines)),
         # ---- variable (energy x $/unit) ----
-        ("V_nuke", f(E[:, 4]) * f(c.Vnuke)),
-        ("V_nlte", f(E[:, 5]) * f(c.Vnlte)),
-        ("V_ph", f(q["aaph_gen"] + q["eph_gen"]) * f(c.Vph)),
-        ("V_biom", f(E[:, 6]) * f(c.Vbiom)),
-        ("V_biog", f(E[:, 7]) * f(c.Vbiog)),
-        ("V_gas", f(E[:, 8]) * f(c.Vgas)),
+        ("V_nuke", f(E[:, 4]) * f(c.V_nuke)),
+        ("V_nlte", f(E[:, 5]) * f(c.V_nlte)),
+        ("V_phes", f(q["aaph_gen"] + q["eph_gen"]) * f(c.V_phes)),
+        ("V_biom", f(E[:, 6]) * f(c.V_biom)),
+        ("V_biog", f(E[:, 7]) * f(c.V_biog)),
+        ("V_ocgt", f(E[:, 8]) * f(c.V_ocgt)),
         # ---- legacy fleet (lumped scalar in StaticTensor) ----
         ("legacy", np.array([float(static.legacy_costs)])),
     ]

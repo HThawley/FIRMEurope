@@ -17,7 +17,7 @@ flowchart TD
     System --> Opt["optimisation/ (Objective Factory, BaseSolver, DeSolver, MhmgaSolver)"]
     Opt --> Scalar
     Opt --> Tensor
-    Model --> Analysis["analysis/ (Accessor, Validation, Statistics, BehaviourAnalyzer, EnsembleDataset, CostUncertainty)"]
+    Model --> Analysis["analysis/ (Accessor, Validation, Statistics, BehaviourAnalyzer, EnsembleDataset, CostUncertainty, MGA4All)"]
     Analysis --> Viz["viz/ (Style, Presets, Display, Behaviour, SpaceExplorer, UncertaintyPlots)"]
 ```
 
@@ -34,5 +34,5 @@ flowchart TD
 | **Layer 3A** | `src/firm_ce/scalar/` | [`docs/scalar/README.md`](./docs/scalar/README.md) | Scalar backend: `@jitclass` entities & constructors (`entities/`), `@njit` pseudo-methods (`methods/`), chronological unit commitment & deficit-block precharging (`balancing.py`), `Solution` (`solution.py`), and parallel population wrappers (`wrappers.py`). |
 | **Layer 3B** | `src/firm_ce/tensor/` | [`docs/tensor/README.md`](./docs/tensor/README.md) | Tensor backend: contiguous 2D/3D `@jitclass` entities (`entities/`), forward/reverse sweep simulation (`dynamics.py`, `forward_pass.py`, `reverse_pass.py`, `interconnection.py`, `simulation.py`), `SolutionTensor` (`solution.py`), thread-pooled MGA wrappers (`wrappers.py`), and tensor-to-scalar adapter (`to_scalar.py`). |
 | **Layer 4** | `src/firm_ce/optimisation/` | [`docs/optimisation/README.md`](./docs/optimisation/README.md) | Objective routing factory (`objective_factory.py`), abstract solver base & SIGINT handling (`base.py`), Differential Evolution solver (`de_solver.py`), and MHMGA solver (`mhmga_solver.py`). |
-| **Layer 5** | `src/firm_ce/analysis/` | [`docs/analysis/README.md`](./docs/analysis/README.md) | Headless post-processing: `Accessor`, `Validation` / `ValidationTensor`, Polars/Parquet `Statistics`, `BehaviourAnalyzer` (`behaviour_calc.py`), `EnsembleDataset` (`ensemble.py`), and Monte-Carlo cost uncertainty (`cost_uncertainty.py`). |
+| **Layer 5** | `src/firm_ce/analysis/` | [`docs/analysis/README.md`](./docs/analysis/README.md) | Headless post-processing: `Accessor`, `Validation` / `ValidationTensor`, Polars/Parquet `Statistics`, `BehaviourAnalyzer` (`behaviour_calc.py`), `EnsembleDataset` (`ensemble.py`), Monte-Carlo cost uncertainty (`cost_uncertainty.py`), and `MGA4AllExporter` (`mga4all.py`). |
 | **Layer 6** | `src/firm_ce/viz/` | [`docs/viz/README.md`](./docs/viz/README.md) | Matplotlib/GeoPandas/Seaborn visualisation suite: `PlotStyle` & palettes (`style.py`), `MetricSpec` presets (`presets.py`), spatial & summary charts (`display.py`), diurnal/raw trace plots (`behaviour_plots.py`), `SpaceExplorer` (`space_explorer.py`), and Monte-Carlo rank/win-rate plots (`uncertainty_plots.py`). |

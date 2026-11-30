@@ -10,9 +10,9 @@ from firm_ce.tensor.entities.operations import OperationTensor, OperationTensorT
 from firm_ce.tensor.entities.static import StaticTensorType
 from firm_ce.tensor.simulation import Simulate
 
-# Column indices in SolutionTensor.nodal_energy (shape: nodes x 14)
+# Column indices in SolutionTensor.nodal_energy (shape: N_nodes x 14)
 # 0: pfix, 1: psat, 2: offw, 3: onsw, 4: nuke, 5: nlte,
-# 6: biom, 7: biog, 8: gas, 9: phes_dis, 10: b4_dis, 11: b2_dis, 12: curtail, 13: transmission
+# 6: biom, 7: biog, 8: ocgt, 9: phes_dis, 10: b4_dis, 11: b2_dis, 12: curtail, 13: transmission
 N_ENERGY_COMPONENTS = 14
 
 # Integer codes for Numba energy-space extraction
@@ -65,9 +65,9 @@ class SolutionTensor:
         self.assets = AssetTensor(x, self.static)
         self.operations = OperationTensor(self.static, self.assets)
 
-        self.nodal_energy = np.zeros((self.static.nodes, N_ENERGY_COMPONENTS), dtype=npfloat)
-        self.nodal_aaph_gen = np.zeros(self.static.nodes, dtype=npfloat)
-        self.nodal_eph_gen = np.zeros(self.static.nodes, dtype=npfloat)
+        self.nodal_energy = np.zeros((self.static.N_nodes, N_ENERGY_COMPONENTS), dtype=npfloat)
+        self.nodal_aaph_gen = np.zeros(self.static.N_nodes, dtype=npfloat)
+        self.nodal_eph_gen = np.zeros(self.static.N_nodes, dtype=npfloat)
 
         self.simulated = False
         self.evaluated = False
@@ -116,67 +116,67 @@ def CalculateCost(
     solution.nodal_aaph_gen[:] = npfloat(0.0)
     solution.nodal_eph_gen[:] = npfloat(0.0)
 
-    # Single-pass time accumulation over intervals into nodal_energy (shape: nodes x 14)
-    for t in range(s.intervals):
-        for n in range(s.nodes):
-            E[n, 6] += o.Mpeak[t, n, 0]
-            E[n, 7] += o.Mpeak[t, n, 1]
-            E[n, 8] += o.Mpeak[t, n, 2]
-            E[n, 9] += o.Mdischarge[t, n, 0] + o.Mdischarge[t, n, 1]  # All PHES for MGA energy space
-            E[n, 10] += o.Mdischarge[t, n, 2]  # B4 (s=2)
-            E[n, 11] += o.Mdischarge[t, n, 3]  # B2 (s=3)
-            E[n, 12] += np.abs(o.Mcurtail[t, n])
-            E[n, 13] += 0.5 * np.abs(o.Mimport[t, n])
-            solution.nodal_aaph_gen[n] += o.Mdischarge[t, n, 1]
+    # Single-pass time accumulation over intervals into nodal_energy (shape: N_nodes x 14)
+    for t in range(s.N_intervals):
+        for n in range(s.N_nodes):
+            E[n, 6] += o.P_peak[t, n, 0]
+            E[n, 7] += o.P_peak[t, n, 1]
+            E[n, 8] += o.P_peak[t, n, 2]
+            E[n, 9] += o.P_discharge[t, n, 0] + o.P_discharge[t, n, 1]  # All PHES for MGA energy space
+            E[n, 10] += o.P_discharge[t, n, 2]  # B4 (s=2)
+            E[n, 11] += o.P_discharge[t, n, 3]  # B2 (s=3)
+            E[n, 12] += np.abs(o.P_curtail[t, n])
+            E[n, 13] += 0.5 * np.abs(o.P_import[t, n])
+            solution.nodal_aaph_gen[n] += o.P_discharge[t, n, 1]
 
     cost = s.legacy_costs
 
-    for n in range(s.nodes):
+    for n in range(s.N_nodes):
         # Convert pre-summed VRE capacity factors into gross energy
-        E[n, 0] = s.TSpfix_sum[n] * a.Cpfix[n]
-        E[n, 1] = s.TSpsat_sum[n] * a.Cpsat[n]
-        E[n, 2] = s.TSoffw_sum[n] * a.Coffw[n]
-        E[n, 3] = s.TSonsw_sum[n] * a.Consw[n]
+        E[n, 0] = s.Cf_pfix_sum[n] * a.C_pfix[n]
+        E[n, 1] = s.Cf_psat_sum[n] * a.C_psat[n]
+        E[n, 2] = s.Cf_offw_sum[n] * a.C_offw[n]
+        E[n, 3] = s.Cf_onsw_sum[n] * a.C_onsw[n]
 
         # Apportion total nuclear generation between new nuke and LTE nuke using pre-summed nuclear CF
-        nuke_cf_sum = s.TSnuke_sum[n] if a.Cnuke[n] > 0.0 else npfloat(0.0)
-        E[n, 4] = nuke_cf_sum * (a.Cnuke[n] - a.Cnlte[n])
-        E[n, 5] = nuke_cf_sum * a.Cnlte[n]
+        nuke_cf_sum = s.Cf_nuke_sum[n] if a.C_nuke[n] > 0.0 else npfloat(0.0)
+        E[n, 4] = nuke_cf_sum * (a.C_nuke[n] - a.C_nlte[n])
+        E[n, 5] = nuke_cf_sum * a.C_nlte[n]
 
         # Apportion new-build PHES into AA and E
-        p_aa, e_aa, p_e, e_e = apportion_new_phes(a.CnphP[n], a.CnphE[n], c.E_aa_max[n])
+        p_aa, e_aa, p_e, e_e = apportion_new_phes(a.Cnew_phes_P[n], a.Cnew_phes_E[n], c.E_aa_max[n])
 
         # Apportion closed-loop PHES discharge (s=1) across clphes, aa_phes, and e_phes by power capacity
         tot_s1_dis = solution.nodal_aaph_gen[n]
-        s1_ratio = tot_s1_dis / a.CstorageP[n, 1] if a.CstorageP[n, 1] > 0.0 else npfloat(0.0)
+        s1_ratio = tot_s1_dis / a.C_stor_P[n, 1] if a.C_stor_P[n, 1] > 0.0 else npfloat(0.0)
         solution.nodal_aaph_gen[n] = s1_ratio * p_aa
         solution.nodal_eph_gen[n] = s1_ratio * p_e
 
         # Fixed Costs
-        cost += a.Cpfix[n] * c.Fpfix[n]
-        cost += a.Cpsat[n] * c.Fpsat[n]
-        cost += a.Coffw[n] * c.Foffw[n]
-        cost += a.Consw[n] * c.Fonsw[n]
-        cost += a.Cpeak[n, 1] * c.Fbiog[n]
-        cost += a.Cpeak[n, 0] * c.Fbiom[n]
-        cost += a.Cpeak[n, 2] * c.Fgas[n]
-        cost += (a.Cnuke[n] - a.Cnlte[n]) * c.Fnuke[n]
-        cost += a.Cnlte[n] * c.Fnlte[n]
-        cost += p_aa * c.Faa_phP[n] + e_aa * c.Faa_phE[n]
-        cost += p_e * c.Fe_phP[n] + e_e * c.Fe_phE[n]
-        cost += a.CstorageP[n, 2] * c.Fb4P[n]
-        cost += a.CstorageP[n, 3] * c.Fb2P[n]
+        cost += a.C_pfix[n] * c.F_pfix[n]
+        cost += a.C_psat[n] * c.F_psat[n]
+        cost += a.C_offw[n] * c.F_offw[n]
+        cost += a.C_onsw[n] * c.F_onsw[n]
+        cost += a.C_peak[n, 1] * c.F_biog[n]
+        cost += a.C_peak[n, 0] * c.F_biom[n]
+        cost += a.C_peak[n, 2] * c.F_ocgt[n]
+        cost += (a.C_nuke[n] - a.C_nlte[n]) * c.F_nuke[n]
+        cost += a.C_nlte[n] * c.F_nlte[n]
+        cost += p_aa * c.F_aa_phes_P[n] + e_aa * c.F_aa_phes_E[n]
+        cost += p_e * c.F_e_phes_P[n] + e_e * c.F_e_phes_E[n]
+        cost += a.C_stor_P[n, 2] * c.F_b4_P[n]
+        cost += a.C_stor_P[n, 3] * c.F_b2_P[n]
 
         # Variable Costs (using pre-summed nodal totals)
-        cost += E[n, 4] * c.Vnuke[n]
-        cost += E[n, 5] * c.Vnlte[n]
-        cost += (solution.nodal_aaph_gen[n] + solution.nodal_eph_gen[n]) * c.Vph[n]
-        cost += E[n, 6] * c.Vbiom[n]
-        cost += E[n, 7] * c.Vbiog[n]
-        cost += E[n, 8] * c.Vgas[n]
+        cost += E[n, 4] * c.V_nuke[n]
+        cost += E[n, 5] * c.V_nlte[n]
+        cost += (solution.nodal_aaph_gen[n] + solution.nodal_eph_gen[n]) * c.V_phes[n]
+        cost += E[n, 6] * c.V_biom[n]
+        cost += E[n, 7] * c.V_biog[n]
+        cost += E[n, 8] * c.V_ocgt[n]
 
-    for n in range(s.nhvi):
-        cost += a.Clines[n] * c.Flines[n]
+    for n in range(s.N_hvi):
+        cost += a.C_lines[n] * c.F_lines[n]
 
     solution.total_annual_cost = cost
     solution.lcoe = cost / s.mean_annual_demand_mwh
@@ -188,13 +188,13 @@ def ExtractDetailsTensor(
     details_slice: nbfloat[:],
 ) -> None:
     """
-    O(nodes) extraction of system-wide unit-type operational totals from `solution.nodal_energy`.
+    O(N_nodes) extraction of system-wide unit-type operational totals from `solution.nodal_energy`.
     Zero time-series iteration required.
     """
     E = solution.nodal_energy
     aaph_gen = solution.nodal_aaph_gen
     eph_gen = solution.nodal_eph_gen
-    n_nodes = solution.static.nodes
+    n_nodes = solution.static.N_nodes
 
     details_slice[:] = npfloat(0.0)
     details_slice[0] = solution.lcoe
@@ -219,11 +219,11 @@ def ExtractEnergySpaceTensor(
     scaled_slice: nbfloat[:],
 ) -> None:
     """
-    O(nodes) projection of `solution.nodal_energy` (gross generation + storage discharge
+    O(N_nodes) projection of `solution.nodal_energy` (gross generation + storage discharge
     + curtailment) into the target MGA fitness space (`scaled_slice`).
     """
     E = solution.nodal_energy
-    n_nodes = solution.static.nodes
+    n_nodes = solution.static.N_nodes
     scaled_slice[:] = npfloat(0.0)
 
     sys_demand_total = npfloat(0.0)
@@ -271,34 +271,34 @@ def EvaluateTensorFromDetails(
     c = static.costs
     cost = static.legacy_costs
 
-    for n in range(static.nodes):
+    for n in range(static.N_nodes):
         p_aa, e_aa, p_e, e_e = apportion_new_phes(
-            a.CnphP[n], a.CnphE[n], c.E_aa_max[n]
+            a.Cnew_phes_P[n], a.Cnew_phes_E[n], c.E_aa_max[n]
         )
 
-        cost += a.Cpfix[n] * c.Fpfix[n]
-        cost += a.Cpsat[n] * c.Fpsat[n]
-        cost += a.Coffw[n] * c.Foffw[n]
-        cost += a.Consw[n] * c.Fonsw[n]
-        cost += a.Cpeak[n, 1] * c.Fbiog[n]
-        cost += a.Cpeak[n, 0] * c.Fbiom[n]
-        cost += a.Cpeak[n, 2] * c.Fgas[n]
-        cost += (a.Cnuke[n] - a.Cnlte[n]) * c.Fnuke[n]
-        cost += a.Cnlte[n] * c.Fnlte[n]
-        cost += p_aa * c.Faa_phP[n] + e_aa * c.Faa_phE[n]
-        cost += p_e * c.Fe_phP[n] + e_e * c.Fe_phE[n]
-        cost += a.CstorageP[n, 2] * c.Fb4P[n]
-        cost += a.CstorageP[n, 3] * c.Fb2P[n]
+        cost += a.C_pfix[n] * c.F_pfix[n]
+        cost += a.C_psat[n] * c.F_psat[n]
+        cost += a.C_offw[n] * c.F_offw[n]
+        cost += a.C_onsw[n] * c.F_onsw[n]
+        cost += a.C_peak[n, 1] * c.F_biog[n]
+        cost += a.C_peak[n, 0] * c.F_biom[n]
+        cost += a.C_peak[n, 2] * c.F_ocgt[n]
+        cost += (a.C_nuke[n] - a.C_nlte[n]) * c.F_nuke[n]
+        cost += a.C_nlte[n] * c.F_nlte[n]
+        cost += p_aa * c.F_aa_phes_P[n] + e_aa * c.F_aa_phes_E[n]
+        cost += p_e * c.F_e_phes_P[n] + e_e * c.F_e_phes_E[n]
+        cost += a.C_stor_P[n, 2] * c.F_b4_P[n]
+        cost += a.C_stor_P[n, 3] * c.F_b2_P[n]
 
-    for n in range(static.nhvi):
-        cost += a.Clines[n] * c.Flines[n]
+    for n in range(static.N_hvi):
+        cost += a.C_lines[n] * c.F_lines[n]
 
-    cost += details_slice[2] * c.Vnuke[0]
-    cost += details_slice[3] * c.Vnlte[0]
-    cost += (details_slice[4] + details_slice[5]) * c.Vph[0]
-    cost += details_slice[6] * c.Vbiom[0]
-    cost += details_slice[7] * c.Vbiog[0]
-    cost += details_slice[8] * c.Vgas[0]
+    cost += details_slice[2] * c.V_nuke[0]
+    cost += details_slice[3] * c.V_nlte[0]
+    cost += (details_slice[4] + details_slice[5]) * c.V_phes[0]
+    cost += details_slice[6] * c.V_biom[0]
+    cost += details_slice[7] * c.V_biog[0]
+    cost += details_slice[8] * c.V_ocgt[0]
 
     lcoe = cost / static.mean_annual_demand_mwh
     penalties = details_slice[1]
@@ -330,11 +330,11 @@ def prep_solution_for_postprocessing(
     s = solution.static
     a = solution.assets
 
-    o.Mpfix = s.TSpfix * a.Cpfix
-    o.Mpsat = s.TSpsat * a.Cpsat
-    o.Moffw = s.TSoffw * a.Coffw
-    o.Monsw = s.TSonsw * a.Consw
-    o.Mnuke = s.TSnuke * a.Cnuke
+    o.P_pfix = s.Cf_pfix * a.C_pfix
+    o.P_psat = s.Cf_psat * a.C_psat
+    o.P_offw = s.Cf_offw * a.C_offw
+    o.P_onsw = s.Cf_onsw * a.C_onsw
+    o.P_nuke = s.Cf_nuke * a.C_nuke
 
     return None
 

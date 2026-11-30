@@ -70,7 +70,7 @@ def assign_indices_and_get_abs_bounds(
             s_unit_types["new_phes"].append(n_order)
             x_index += 1
 
-    # 2. Storage Power: bess2h then bess4h (matching StaticTensor: b2p_offset then b4p_offset)
+    # 2. Storage Power: bess2h then bess4h (matching StaticTensor: X_b2_P_offset then X_b4_P_offset)
     sto_order = ("bess2h", "bess4h")
     for ut in list(sto_order) + [k for k in other_s_types if k not in sto_order]:
         for sto in other_s_types[ut]:

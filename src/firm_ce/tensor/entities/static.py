@@ -1,4 +1,26 @@
 # type: ignore
+"""
+Immutable scenario-wide configuration, topology, exogenous time-series, and existing capacity tensors (`StaticTensor`).
+
+Naming & Axis Conventions in `StaticTensor`:
+- `N_<stem>`              : Dimension and technology counts
+                            (`N_nodes`, `N_intervals`, `N_stor`, `N_hyd`, `N_peak`, `N_hvi`, `N_years`).
+- `Eff_<stem>[_<chg|dis>]`: Charge/discharge and transmission efficiency vectors
+                            (`Eff_stor_chg`, `Eff_stor_dis`, `Eff_lines`).
+- `Cf_<stem>[_sum]`       : Exogenous capacity factor traces `(N_intervals, N_nodes)` and horizon sums `(N_nodes,)`.
+- `Infl_<stem>`           : Exogenous natural energy inflow traces in GWh/interval (`Infl_phes`, `Infl_hyd`).
+- `B_<stem>`              : Annual flexible fuel budgets `B_peak (N_years, N_peak - 1)` in GWh/year.
+- `Ex_<stem>[_<P|E>]`     : Existing (initial) capacities in GW (`_P` or generators/lines) or GWh (`_E`).
+- `P_<stem>`              : Exogenous nodal power traces in GW (`P_load`, `P_ror`, `P_netload_ror`).
+- `X_<stem>_<offset|nodes|len>`: Decision-vector (`x`) slice descriptors mapping candidate builds to nodal indices.
+
+Technology Index Axes:
+- Storage `s in {0..3}` : 0 = `olphes`, 1 = `clphes|nphes`, 2 = `bess4h`, 3 = `bess2h`
+                          (longest -> shortest duration; assumed, not enforced).
+- Hydro   `h in {0..1}` : 0 = `pond` (pondage), 1 = `hydro` (seasonal reservoir).
+- Peak    `k in {0..2}` : 0 = `biom` (biomass), 1 = `biog` (biogas), 2 = `ocgt` (open-cycle gas).
+"""
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -19,73 +41,73 @@ if JIT_ENABLED:
         ("resolution", nbfloat),
         ("allowance_frac", nbfloat),
         ("allowance", nbfloat),
-        ("intervals", nbintp),
+        ("N_intervals", nbintp),
         ("asset_node_map", DictType(unicode_type, nbintp[:])),
         ("relative_param", boolean),
         # -- Static Data --
         ("costs", CostTensorType),
-        ("years", nbintp),
+        ("N_years", nbintp),
         ("years_float", nbfloat),
         ("year_of_interval", nbintp[:]),
         ("energy", nbfloat),
         ("legacy_costs", nbfloat),
         ("mean_annual_demand_mwh", nbfloat),
-        # -- Object data --
-        # (nstor,)
-        ("storage_charge_eff", nbfloat[:]),
-        ("storage_discha_eff", nbfloat[:]),
-        # (nhvi,)
-        ("line_efficiencies", nbfloat[:]),
-        # -- Time Series --
-        # (intervals, nodes)
-        ("TSpfix", nbfloat[:, :]),
-        ("TSpsat", nbfloat[:, :]),
-        ("TSoffw", nbfloat[:, :]),
-        ("TSonsw", nbfloat[:, :]),
-        ("TSnuke", nbfloat[:, :]),
-        ("TSnlte", nbfloat[:, :]),
-        ("TSphes_inflow", nbfloat[:, :]),
-        # (nodes,) pre-summed capacity factor traces over horizon
-        ("TSpfix_sum", nbfloat[:]),
-        ("TSpsat_sum", nbfloat[:]),
-        ("TSoffw_sum", nbfloat[:]),
-        ("TSonsw_sum", nbfloat[:]),
-        ("TSnuke_sum", nbfloat[:]),
-        # (intervals, nodes, hydro_type)
-        ("TShyd_inflow", nbfloat[:, :, :]),
-        # (years, npeak)
-        ("Bpeak", nbfloat[:, :]),  # annual fuel budget
+        # -- Efficiencies --
+        # (N_stor,)
+        ("Eff_stor_chg", nbfloat[:]),
+        ("Eff_stor_dis", nbfloat[:]),
+        # (N_hvi,)
+        ("Eff_lines", nbfloat[:]),
+        # -- Capacity Factor & Natural Inflow Time Series --
+        # (N_intervals, N_nodes)
+        ("Cf_pfix", nbfloat[:, :]),
+        ("Cf_psat", nbfloat[:, :]),
+        ("Cf_offw", nbfloat[:, :]),
+        ("Cf_onsw", nbfloat[:, :]),
+        ("Cf_nuke", nbfloat[:, :]),
+        ("Cf_nlte", nbfloat[:, :]),
+        ("Infl_phes", nbfloat[:, :]),
+        # (N_nodes,) pre-summed capacity factor traces over horizon
+        ("Cf_pfix_sum", nbfloat[:]),
+        ("Cf_psat_sum", nbfloat[:]),
+        ("Cf_offw_sum", nbfloat[:]),
+        ("Cf_onsw_sum", nbfloat[:]),
+        ("Cf_nuke_sum", nbfloat[:]),
+        # (N_intervals, N_nodes, N_hyd)
+        ("Infl_hyd", nbfloat[:, :, :]),
+        # (N_years, N_peak - 1)
+        ("B_peak", nbfloat[:, :]),  # annual fuel budget
         # -- Existing Capacity --
-        # (nodes,)
-        ("Eror", nbfloat[:]),
-        ("Enuke", nbfloat[:]),
-        # (nhvi,)
-        ("Elines", nbfloat[:]),
-        # (nodes, static.nhyd)
-        ("EhydP", nbfloat[:, :]),
-        ("EhydE", nbfloat[:, :]),
-        # (nodes, static.nstor)
-        ("EstorageP", nbfloat[:, :]),
-        ("EstorageE", nbfloat[:, :]),
-        # -- Power Traces (nodal) --
-        # (intervals, nodes)
-        ("Mload", nbfloat[:, :]),
-        ("Mror", nbfloat[:, :]),
-        ("Mnetload_mror", nbfloat[:, :]),
-        # -- Topology --
-        ("nodes", nbintp),
-        ("nhvi", nbintp),
-        ("nstor", nbintp),
-        ("nhyd", nbintp),
-        ("npeak", nbintp),
-        # (nodes,)
+        # (N_nodes,)
+        ("Ex_ror", nbfloat[:]),
+        ("Ex_nuke", nbfloat[:]),
+        # (N_hvi,)
+        ("Ex_lines", nbfloat[:]),
+        # (N_nodes, N_hyd)
+        ("Ex_hyd_P", nbfloat[:, :]),
+        ("Ex_hyd_E", nbfloat[:, :]),
+        # (N_nodes, N_stor)
+        ("Ex_stor_P", nbfloat[:, :]),
+        ("Ex_stor_E", nbfloat[:, :]),
+        # -- Exogenous Power Traces (nodal, GW) --
+        # (N_intervals, N_nodes)
+        ("P_load", nbfloat[:, :]),
+        ("P_ror", nbfloat[:, :]),
+        ("P_netload_ror", nbfloat[:, :]),
+        # -- Dimension Counts & Topology --
+        ("N_nodes", nbintp),
+        ("N_hvi", nbintp),
+        ("N_stor", nbintp),
+        ("N_hyd", nbintp),
+        ("N_peak", nbintp),
+        # (N_nodes,)
         ("Nodel_int", nbintp[:]),
         ("Rnuke_mask", boolean[:]),
         ("Rnlte_mask", boolean[:]),
         ("internal_loss", nbfloat[:]),
-        # (nhvi,)
+        # (N_hvi,)
         ("network_mask", boolean[:]),
-        # (nhvi, 2)
+        # (N_hvi, 2)
         ("network", nbintp[:, :]),
         # -- Network Cache --
         ("neigh_neighbors", nbintp[:]),
@@ -93,46 +115,46 @@ if JIT_ENABLED:
         ("neigh_offsets", nbintp[:]),
         # -- x-vector mapping --
         ("abs_rel_scaler", nbfloat[:]),
-        ("pfix_offset", nbintp),
-        ("pfix_nodes", nbintp[:]),
-        ("pfix_len", nbintp),
-        ("psat_offset", nbintp),
-        ("psat_nodes", nbintp[:]),
-        ("psat_len", nbintp),
-        ("offw_offset", nbintp),
-        ("offw_nodes", nbintp[:]),
-        ("offw_len", nbintp),
-        ("onsw_offset", nbintp),
-        ("onsw_nodes", nbintp[:]),
-        ("onsw_len", nbintp),
-        ("biog_offset", nbintp),
-        ("biog_nodes", nbintp[:]),
-        ("biog_len", nbintp),
-        ("biom_offset", nbintp),
-        ("biom_nodes", nbintp[:]),
-        ("biom_len", nbintp),
-        ("ocgt_offset", nbintp),
-        ("ocgt_nodes", nbintp[:]),
-        ("ocgt_len", nbintp),
-        ("nuke_offset", nbintp),
-        ("nuke_nodes", nbintp[:]),
-        ("nuke_len", nbintp),
-        ("nlte_offset", nbintp),
-        ("nlte_nodes", nbintp[:]),
-        ("nlte_len", nbintp),
-        ("php_offset", nbintp),
-        ("php_nodes", nbintp[:]),
-        ("php_len", nbintp),
-        ("b2p_offset", nbintp),
-        ("b2p_nodes", nbintp[:]),
-        ("b2p_len", nbintp),
-        ("b4p_offset", nbintp),
-        ("b4p_nodes", nbintp[:]),
-        ("b4p_len", nbintp),
-        ("phe_offset", nbintp),
-        ("phe_nodes", nbintp[:]),
-        ("phe_len", nbintp),
-        ("lines_offset", nbintp),
+        ("X_pfix_offset", nbintp),
+        ("X_pfix_nodes", nbintp[:]),
+        ("X_pfix_len", nbintp),
+        ("X_psat_offset", nbintp),
+        ("X_psat_nodes", nbintp[:]),
+        ("X_psat_len", nbintp),
+        ("X_offw_offset", nbintp),
+        ("X_offw_nodes", nbintp[:]),
+        ("X_offw_len", nbintp),
+        ("X_onsw_offset", nbintp),
+        ("X_onsw_nodes", nbintp[:]),
+        ("X_onsw_len", nbintp),
+        ("X_biog_offset", nbintp),
+        ("X_biog_nodes", nbintp[:]),
+        ("X_biog_len", nbintp),
+        ("X_biom_offset", nbintp),
+        ("X_biom_nodes", nbintp[:]),
+        ("X_biom_len", nbintp),
+        ("X_ocgt_offset", nbintp),
+        ("X_ocgt_nodes", nbintp[:]),
+        ("X_ocgt_len", nbintp),
+        ("X_nuke_offset", nbintp),
+        ("X_nuke_nodes", nbintp[:]),
+        ("X_nuke_len", nbintp),
+        ("X_nlte_offset", nbintp),
+        ("X_nlte_nodes", nbintp[:]),
+        ("X_nlte_len", nbintp),
+        ("X_phes_P_offset", nbintp),
+        ("X_phes_P_nodes", nbintp[:]),
+        ("X_phes_P_len", nbintp),
+        ("X_b2_P_offset", nbintp),
+        ("X_b2_P_nodes", nbintp[:]),
+        ("X_b2_P_len", nbintp),
+        ("X_b4_P_offset", nbintp),
+        ("X_b4_P_nodes", nbintp[:]),
+        ("X_b4_P_len", nbintp),
+        ("X_phes_E_offset", nbintp),
+        ("X_phes_E_nodes", nbintp[:]),
+        ("X_phes_E_len", nbintp),
+        ("X_lines_offset", nbintp),
     ]
 else:
     static_spec = []
@@ -152,12 +174,12 @@ class StaticTensor:
         self.relative_param = relative_param
         self.resolution = scenario_parameters.resolution
         self.allowance_frac = scenario_parameters.allowance
-        self.years = scenario_parameters.year_count
+        self.N_years = scenario_parameters.year_count
         self.years_float = scenario_parameters.year_float
-        self.intervals = scenario_parameters.intervals_count
+        self.N_intervals = scenario_parameters.intervals_count
         self.year_of_interval = scenario_parameters.year_of_interval
-        self.nodes = scenario_parameters.node_count
-        self.nhvi = network.major_line_count
+        self.N_nodes = scenario_parameters.node_count
+        self.N_hvi = network.major_line_count
         self.energy = scenario_parameters.demand_sum_mwh
         self.mean_annual_demand_mwh = self.energy / self.years_float
         self.abs_rel_scaler = abs_rel_scaler.copy()
@@ -175,11 +197,11 @@ class StaticTensor:
                 self.legacy_costs += sto.initial_energy_capacity * 1e6 * sto.cost.capex_e / sto.cost.annuity_factor
                 self.legacy_costs += sto.initial_power_capacity * 1e6 * sto.cost.fom
 
-        self.Nodel_int = np.arange(self.nodes, dtype=npintp)
-        self.Mload = np.zeros((self.intervals, self.nodes), npfloat)
-        self.internal_loss = np.zeros(self.nodes, dtype=npfloat)
+        self.Nodel_int = np.arange(self.N_nodes, dtype=npintp)
+        self.P_load = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.internal_loss = np.zeros(self.N_nodes, dtype=npfloat)
         for node in network.nodes.values():
-            self.Mload[:, node.order] += node.data
+            self.P_load[:, node.order] += node.data
             self.internal_loss[node.order] = node.internal_loss
             if node.order not in self.Nodel_int:
                 raise Exception
@@ -187,96 +209,96 @@ class StaticTensor:
         empty_nodes = np.empty(0, dtype=npintp)
 
         _map = asset_node_map.get("pv_fixed", empty_nodes)
-        self.pfix_offset = 0
-        self.pfix_nodes = _map
-        self.pfix_len = len(_map)
+        self.X_pfix_offset = 0
+        self.X_pfix_nodes = _map
+        self.X_pfix_len = len(_map)
 
         _map = asset_node_map.get("pv_track", empty_nodes)
-        self.psat_offset = self.pfix_len
-        self.psat_nodes = _map
-        self.psat_len = len(_map)
+        self.X_psat_offset = self.X_pfix_len
+        self.X_psat_nodes = _map
+        self.X_psat_len = len(_map)
 
         _map = asset_node_map.get("offw", empty_nodes)
-        self.offw_offset = self.psat_len + self.psat_offset
-        self.offw_nodes = _map
-        self.offw_len = len(_map)
+        self.X_offw_offset = self.X_psat_len + self.X_psat_offset
+        self.X_offw_nodes = _map
+        self.X_offw_len = len(_map)
 
         _map = asset_node_map.get("onsw", empty_nodes)
-        self.onsw_offset = self.offw_len + self.offw_offset
-        self.onsw_nodes = _map
-        self.onsw_len = len(_map)
+        self.X_onsw_offset = self.X_offw_len + self.X_offw_offset
+        self.X_onsw_nodes = _map
+        self.X_onsw_len = len(_map)
 
         _map = asset_node_map.get("biogas", empty_nodes)
-        self.biog_offset = self.onsw_len + self.onsw_offset
-        self.biog_nodes = _map
-        self.biog_len = len(_map)
+        self.X_biog_offset = self.X_onsw_len + self.X_onsw_offset
+        self.X_biog_nodes = _map
+        self.X_biog_len = len(_map)
 
         _map = asset_node_map.get("biomass", empty_nodes)
-        self.biom_offset = self.biog_len + self.biog_offset
-        self.biom_nodes = _map
-        self.biom_len = len(_map)
+        self.X_biom_offset = self.X_biog_len + self.X_biog_offset
+        self.X_biom_nodes = _map
+        self.X_biom_len = len(_map)
 
         _map = asset_node_map.get("ocgt", empty_nodes)
-        self.ocgt_offset = self.biom_len + self.biom_offset
-        self.ocgt_nodes = _map
-        self.ocgt_len = len(_map)
+        self.X_ocgt_offset = self.X_biom_len + self.X_biom_offset
+        self.X_ocgt_nodes = _map
+        self.X_ocgt_len = len(_map)
 
         _map = asset_node_map.get("nuclear", empty_nodes)
-        self.nuke_offset = self.ocgt_len + self.ocgt_offset
-        self.nuke_nodes = _map
-        self.nuke_len = len(_map)
+        self.X_nuke_offset = self.X_ocgt_len + self.X_ocgt_offset
+        self.X_nuke_nodes = _map
+        self.X_nuke_len = len(_map)
 
         _map = asset_node_map.get("nuclear_lte", empty_nodes)
-        self.nlte_offset = self.nuke_len + self.nuke_offset
-        self.nlte_nodes = _map
-        self.nlte_len = len(_map)
+        self.X_nlte_offset = self.X_nuke_len + self.X_nuke_offset
+        self.X_nlte_nodes = _map
+        self.X_nlte_len = len(_map)
 
         _map = asset_node_map.get("new_phes", empty_nodes)
-        self.php_offset = self.nlte_len + self.nlte_offset
-        self.php_nodes = _map
-        self.php_len = len(_map)
+        self.X_phes_P_offset = self.X_nlte_len + self.X_nlte_offset
+        self.X_phes_P_nodes = _map
+        self.X_phes_P_len = len(_map)
 
         _map = asset_node_map.get("bess2h", empty_nodes)
-        self.b2p_offset = self.php_len + self.php_offset
-        self.b2p_nodes = _map
-        self.b2p_len = len(_map)
+        self.X_b2_P_offset = self.X_phes_P_len + self.X_phes_P_offset
+        self.X_b2_P_nodes = _map
+        self.X_b2_P_len = len(_map)
 
         _map = asset_node_map.get("bess4h", empty_nodes)
-        self.b4p_offset = self.b2p_len + self.b2p_offset
-        self.b4p_nodes = _map
-        self.b4p_len = len(_map)
+        self.X_b4_P_offset = self.X_b2_P_len + self.X_b2_P_offset
+        self.X_b4_P_nodes = _map
+        self.X_b4_P_len = len(_map)
 
         _map = asset_node_map.get("new_phes", empty_nodes)
-        self.phe_offset = self.b4p_len + self.b4p_offset
-        self.phe_nodes = _map
-        self.phe_len = len(_map)
+        self.X_phes_E_offset = self.X_b4_P_len + self.X_b4_P_offset
+        self.X_phes_E_nodes = _map
+        self.X_phes_E_len = len(_map)
 
-        self.lines_offset = self.phe_len + self.phe_offset
+        self.X_lines_offset = self.X_phes_E_len + self.X_phes_E_offset
 
-        basic_network = np.zeros((self.nhvi, 2), npintp)
-        self.Elines = np.zeros(self.nhvi, npfloat)
-        self.line_efficiencies = np.zeros(self.nhvi, npfloat)
+        basic_network = np.zeros((self.N_hvi, 2), npintp)
+        self.Ex_lines = np.zeros(self.N_hvi, npfloat)
+        self.Eff_lines = np.zeros(self.N_hvi, npfloat)
         for line in network.major_lines.values():
             line_order = line.order
             basic_network[line_order, 0] = line.node_start.order
             basic_network[line_order, 1] = line.node_end.order
-            self.Elines[line_order] = line.initial_capacity
-            self.line_efficiencies[line_order] = line.efficiency
+            self.Ex_lines[line_order] = line.initial_capacity
+            self.Eff_lines[line_order] = line.efficiency
 
-        self.nstor = 4  # 0: olphes, 1: clphes/aa_phes/e_phes, 2: bess4h, 3: bess2h
-        self.nhyd = 2  # 0: pond, 1: hydro
-        self.npeak = 3  # 0: biomass, 1: biogas, 2: ocgt
+        self.N_stor = 4  # 0: olphes, 1: clphes/aa_phes/e_phes, 2: bess4h, 3: bess2h
+        self.N_hyd = 2  # 0: pond, 1: hydro
+        self.N_peak = 3  # 0: biomass, 1: biogas, 2: ocgt
 
-        self.Bpeak = np.zeros((self.years, self.npeak - 1), npfloat)
+        self.B_peak = np.zeros((self.N_years, self.N_peak - 1), npfloat)
         for fuel in fleet.fuels.values():
             if fuel.name == "biomass":
-                self.Bpeak[:, 0] = fuel.annual_limit
+                self.B_peak[:, 0] = fuel.annual_limit
             if fuel.name == "biogas":
-                self.Bpeak[:, 1] = fuel.annual_limit
+                self.B_peak[:, 1] = fuel.annual_limit
 
-        self.storage_charge_eff = np.zeros(self.nstor, npfloat)
-        self.storage_discha_eff = np.zeros(self.nstor, npfloat)
-        storage_type_count = np.zeros(self.nstor, npint)
+        self.Eff_stor_chg = np.zeros(self.N_stor, npfloat)
+        self.Eff_stor_dis = np.zeros(self.N_stor, npfloat)
+        storage_type_count = np.zeros(self.N_stor, npint)
 
         for sto in fleet.storages.values():
             if sto.unit_type == "olphes":
@@ -289,106 +311,106 @@ class StaticTensor:
                 s = 3  # 2-hour battery
             else:
                 continue
-            self.storage_charge_eff[s] += sto.charge_efficiency
-            self.storage_discha_eff[s] += sto.discharge_efficiency
+            self.Eff_stor_chg[s] += sto.charge_efficiency
+            self.Eff_stor_dis[s] += sto.discharge_efficiency
             storage_type_count[s] += 1
 
-        for s in range(self.nstor):
+        for s in range(self.N_stor):
             if storage_type_count[s] > 0:
-                self.storage_charge_eff[s] /= storage_type_count[s]
-                self.storage_discha_eff[s] /= storage_type_count[s]
+                self.Eff_stor_chg[s] /= storage_type_count[s]
+                self.Eff_stor_dis[s] /= storage_type_count[s]
             else:
-                self.storage_charge_eff[s] = 0.85
-                self.storage_discha_eff[s] = 0.85
+                self.Eff_stor_chg[s] = 0.85
+                self.Eff_stor_dis[s] = 0.85
 
-        self.Eror = np.zeros(self.nodes, npfloat)
-        self.Enuke = np.zeros(self.nodes, npfloat)
-        self.EstorageP = np.zeros((self.nodes, self.nstor), npfloat)
-        self.EstorageE = np.zeros((self.nodes, self.nstor), npfloat)
-        self.EhydP = np.zeros((self.nodes, self.nhyd), npfloat)
-        self.EhydE = np.zeros((self.nodes, self.nhyd), npfloat)
+        self.Ex_ror = np.zeros(self.N_nodes, npfloat)
+        self.Ex_nuke = np.zeros(self.N_nodes, npfloat)
+        self.Ex_stor_P = np.zeros((self.N_nodes, self.N_stor), npfloat)
+        self.Ex_stor_E = np.zeros((self.N_nodes, self.N_stor), npfloat)
+        self.Ex_hyd_P = np.zeros((self.N_nodes, self.N_hyd), npfloat)
+        self.Ex_hyd_E = np.zeros((self.N_nodes, self.N_hyd), npfloat)
 
-        self.Rnuke_mask = np.zeros(self.nodes, np.bool_)
-        self.Rnlte_mask = np.zeros(self.nodes, np.bool_)
+        self.Rnuke_mask = np.zeros(self.N_nodes, np.bool_)
+        self.Rnlte_mask = np.zeros(self.N_nodes, np.bool_)
 
-        self.Mror = np.zeros((self.intervals, self.nodes), npfloat)
-        self.TSpfix = np.zeros((self.intervals, self.nodes), npfloat)
-        self.TSpsat = np.zeros((self.intervals, self.nodes), npfloat)
-        self.TSonsw = np.zeros((self.intervals, self.nodes), npfloat)
-        self.TSoffw = np.zeros((self.intervals, self.nodes), npfloat)
-        self.TSnuke = np.zeros((self.intervals, self.nodes), npfloat)
-        self.TSnlte = np.zeros((self.intervals, self.nodes), npfloat)
-        self.TSphes_inflow = np.zeros((self.intervals, self.nodes), npfloat)
-        self.TShyd_inflow = np.zeros((self.intervals, self.nodes, self.nhyd), npfloat)
+        self.P_ror = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.Cf_pfix = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.Cf_psat = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.Cf_onsw = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.Cf_offw = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.Cf_nuke = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.Cf_nlte = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.Infl_phes = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.Infl_hyd = np.zeros((self.N_intervals, self.N_nodes, self.N_hyd), npfloat)
 
-        counts = np.zeros((6, self.nodes), npint)
+        counts = np.zeros((6, self.N_nodes), npint)
         for gen in fleet.generators.values():
             n = gen.node.order
             if gen.unit_type == "pv_fixed":
-                self.TSpfix[:, n] += gen.data
+                self.Cf_pfix[:, n] += gen.data
                 counts[0, n] += 1
             elif gen.unit_type == "pv_track":
-                self.TSpsat[:, n] += gen.data
+                self.Cf_psat[:, n] += gen.data
                 counts[1, n] += 1
             elif gen.unit_type == "offw":
-                self.TSoffw[:, n] += gen.data
+                self.Cf_offw[:, n] += gen.data
                 counts[2, n] += 1
             elif gen.unit_type == "onsw":
-                self.TSonsw[:, n] += gen.data
+                self.Cf_onsw[:, n] += gen.data
                 counts[3, n] += 1
             elif gen.unit_type == "ror":
-                self.Eror[n] += gen.initial_capacity
-                self.Mror[:, n] += gen.initial_capacity * gen.data
+                self.Ex_ror[n] += gen.initial_capacity
+                self.P_ror[:, n] += gen.initial_capacity * gen.data
             elif gen.unit_type == "nuclear":
                 self.Rnuke_mask[n] = True
-                self.Enuke[n] += gen.initial_capacity
-                self.TSnuke[:, n] += gen.data
+                self.Ex_nuke[n] += gen.initial_capacity
+                self.Cf_nuke[:, n] += gen.data
                 counts[4, n] += 1
             elif gen.unit_type == "nuclear_LTE":
                 self.Rnlte_mask[n] = True
-                self.TSnlte[:, n] += gen.data
+                self.Cf_nlte[:, n] += gen.data
                 counts[5, n] += 1
 
-        safe_divide_2d_1d(self.TSpfix, counts[0], self.TSpfix)
-        safe_divide_2d_1d(self.TSpsat, counts[1], self.TSpsat)
-        safe_divide_2d_1d(self.TSoffw, counts[2], self.TSoffw)
-        safe_divide_2d_1d(self.TSonsw, counts[3], self.TSonsw)
-        safe_divide_2d_1d(self.TSnuke, counts[4], self.TSnuke)
-        safe_divide_2d_1d(self.TSnlte, counts[5], self.TSnlte)
+        safe_divide_2d_1d(self.Cf_pfix, counts[0], self.Cf_pfix)
+        safe_divide_2d_1d(self.Cf_psat, counts[1], self.Cf_psat)
+        safe_divide_2d_1d(self.Cf_offw, counts[2], self.Cf_offw)
+        safe_divide_2d_1d(self.Cf_onsw, counts[3], self.Cf_onsw)
+        safe_divide_2d_1d(self.Cf_nuke, counts[4], self.Cf_nuke)
+        safe_divide_2d_1d(self.Cf_nlte, counts[5], self.Cf_nlte)
 
-        self.TSpfix_sum = self.TSpfix.sum(axis=0).astype(npfloat)
-        self.TSpsat_sum = self.TSpsat.sum(axis=0).astype(npfloat)
-        self.TSoffw_sum = self.TSoffw.sum(axis=0).astype(npfloat)
-        self.TSonsw_sum = self.TSonsw.sum(axis=0).astype(npfloat)
-        self.TSnuke_sum = self.TSnuke.sum(axis=0).astype(npfloat)
+        self.Cf_pfix_sum = self.Cf_pfix.sum(axis=0).astype(npfloat)
+        self.Cf_psat_sum = self.Cf_psat.sum(axis=0).astype(npfloat)
+        self.Cf_offw_sum = self.Cf_offw.sum(axis=0).astype(npfloat)
+        self.Cf_onsw_sum = self.Cf_onsw.sum(axis=0).astype(npfloat)
+        self.Cf_nuke_sum = self.Cf_nuke.sum(axis=0).astype(npfloat)
 
         for sto in fleet.storages.values():
             n = sto.node.order
             if sto.unit_type == "olphes":
-                self.EstorageP[n, 0] += sto.initial_power_capacity
-                self.EstorageE[n, 0] += sto.initial_energy_capacity
+                self.Ex_stor_P[n, 0] += sto.initial_power_capacity
+                self.Ex_stor_E[n, 0] += sto.initial_energy_capacity
                 if sto.inflows:
-                    self.TSphes_inflow[:, n] += sto.data
+                    self.Infl_phes[:, n] += sto.data
             elif sto.unit_type in ("clphes", "aa_phes", "e_phes"):
-                self.EstorageP[n, 1] += sto.initial_power_capacity
-                self.EstorageE[n, 1] += sto.initial_energy_capacity
+                self.Ex_stor_P[n, 1] += sto.initial_power_capacity
+                self.Ex_stor_E[n, 1] += sto.initial_energy_capacity
             elif sto.unit_type == "bess4h":
-                self.EstorageP[n, 2] += sto.initial_power_capacity
-                self.EstorageE[n, 2] += sto.initial_energy_capacity
+                self.Ex_stor_P[n, 2] += sto.initial_power_capacity
+                self.Ex_stor_E[n, 2] += sto.initial_energy_capacity
             elif sto.unit_type == "bess2h":
-                self.EstorageP[n, 3] += sto.initial_power_capacity
-                self.EstorageE[n, 3] += sto.initial_energy_capacity
+                self.Ex_stor_P[n, 3] += sto.initial_power_capacity
+                self.Ex_stor_E[n, 3] += sto.initial_energy_capacity
             elif sto.unit_type == "pond":
-                self.TShyd_inflow[:, n, 0] += sto.data
-                self.EhydP[n, 0] += sto.initial_power_capacity
-                self.EhydE[n, 0] += sto.initial_energy_capacity
+                self.Infl_hyd[:, n, 0] += sto.data
+                self.Ex_hyd_P[n, 0] += sto.initial_power_capacity
+                self.Ex_hyd_E[n, 0] += sto.initial_energy_capacity
             elif sto.unit_type == "hydro":
-                self.TShyd_inflow[:, n, 1] += sto.data
-                self.EhydP[n, 1] += sto.initial_power_capacity
-                self.EhydE[n, 1] += sto.initial_energy_capacity
+                self.Infl_hyd[:, n, 1] += sto.data
+                self.Ex_hyd_P[n, 1] += sto.initial_power_capacity
+                self.Ex_hyd_E[n, 1] += sto.initial_energy_capacity
 
-        self.Mnetload_mror = np.zeros((self.intervals, self.nodes), npfloat)
-        self.Mnetload_mror = (self.Mload / (1 - self.internal_loss)) - self.Mror
+        self.P_netload_ror = np.zeros((self.N_intervals, self.N_nodes), npfloat)
+        self.P_netload_ror = (self.P_load / (1 - self.internal_loss)) - self.P_ror
 
         (
             self.network,
@@ -400,8 +422,8 @@ class StaticTensor:
 
         self.costs = CostTensor(
             self.resolution,
-            self.nodes,
-            self.nhvi,
+            self.N_nodes,
+            self.N_hvi,
             self.years_float,
             fleet,
             network,

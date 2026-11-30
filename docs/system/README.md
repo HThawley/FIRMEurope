@@ -26,7 +26,7 @@ The `firm_ce.system` subpackage represents the backend-agnostic domain layer of 
   - **`class TechTaxonomy`**: Builds linear projection matrices (`P_abs`, `offset_abs`) and vectorised piecewise PHES apportionment to project `(N, n_vars)` decision matrices into unit-type and composite capacity columns in either `"abs"` (GW/GWh) or `"rel"` (nodal demand multiple) space.
 
 ### 5. [`space.py`](./src/firm_ce/system/space.py)
-- **`assign_indices_and_get_abs_bounds(fleet, network)`**: Assigns canonical decision-variable indices (`candidate_x_idx`, `candidate_p_x_idx`, `candidate_e_x_idx`) and builds `asset_node_map`.
+- **`assign_indices_and_get_abs_bounds(fleet, network)`**: Assigns canonical decision-variable indices (`candidate_x_idx`, `candidate_p_x_idx`, `candidate_e_x_idx`) and builds `asset_node_map` matching `StaticTensor`'s `X_<stem>_<offset|nodes|len>` slice chain.
 - **`construct_relative_space(...)`**: Computes `lower_bounds_rel`, `upper_bounds_rel`, and `abs_rel_scaler` by normalising each asset's bounds by its nodal mean demand.
 - **`approximate_feasible_solution(...)`**: Heuristic initial guess (`x0`) generator when no entry is provided in `initial_guess.csv`.
 - **`assign_unit_type_idx(fleet, network, backend)`**: Assigns 1D slice offsets for `details.bin` operational logging.

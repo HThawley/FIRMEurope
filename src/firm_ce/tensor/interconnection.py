@@ -1,6 +1,5 @@
-from numba import njit
-
 from firm_ce.common.constants import FASTMATH, BOUNDSCHECK, TOLERANCE
+from firm_ce.common.jit_overload import njit
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
@@ -40,8 +39,8 @@ def Interconnection(
     netflowt,
     Importt,
 ) -> None:  # noqa: C901
-    nodes = solution.static.nodes
-    nhvi = solution.static.nhvi
+    nodes = solution.static.N_nodes
+    nhvi = solution.static.N_hvi
 
     # 1. Early exit if either total supply (Surplust) or total demand (Fillt) is zero
     total_surplus = 0.0
@@ -54,24 +53,24 @@ def Interconnection(
     if total_surplus <= TOLERANCE or not has_fill:
         return
 
-    cap_fwd = solution.operations.cap_fwd
-    cap_rev = solution.operations.cap_rev
-    eff_fwd = solution.operations.eff_fwd
-    eff_rev = solution.operations.eff_rev
-    eff = solution.operations.eff
-    visited = solution.operations.visited
-    parent_node = solution.operations.parent_node
-    parent_line = solution.operations.parent_line
-    path_nodes = solution.operations.path_nodes
-    path_lines = solution.operations.path_lines
+    cap_fwd = solution.operations.W_cap_fwd
+    cap_rev = solution.operations.W_cap_rev
+    eff_fwd = solution.operations.W_eff_fwd
+    eff_rev = solution.operations.W_eff_rev
+    eff = solution.operations.W_eff
+    visited = solution.operations.W_visited
+    parent_node = solution.operations.W_parent_node
+    parent_line = solution.operations.W_parent_line
+    path_nodes = solution.operations.W_path_nodes
+    path_lines = solution.operations.W_path_lines
 
     # 2. Initialise directional capacities and marginal efficiencies for each line
     for line in range(nhvi):
         _update_line_dir_state(
             line,
             netflowt[line],
-            solution.static.line_efficiencies[line],
-            solution.assets.Clines[line],
+            solution.static.Eff_lines[line],
+            solution.assets.C_lines[line],
             cap_fwd,
             cap_rev,
             eff_fwd,
@@ -209,8 +208,8 @@ def Interconnection(
                 _update_line_dir_state(
                     line,
                     netflowt[line],
-                    solution.static.line_efficiencies[line],
-                    solution.assets.Clines[line],
+                    solution.static.Eff_lines[line],
+                    solution.assets.C_lines[line],
                     cap_fwd,
                     cap_rev,
                     eff_fwd,

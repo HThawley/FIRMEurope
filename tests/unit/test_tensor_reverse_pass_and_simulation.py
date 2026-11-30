@@ -28,120 +28,120 @@ from firm_ce.tensor.simulation import Simulate
 def test_future_soc_envelope_tracking(make_solution):
     """
     Verifies backward minimum/maximum SOC envelope tracking:
-    - When rolling_deficits > 0, storage_max_future tracks the running max over [t, t_def].
-    - When rolling_deficits == 0, storage_max_future resets to Mstorage[t] so post-deficit
+    - When W_rolling_deficits > 0, W_stor_max_future tracks the running max over [t, t_def].
+    - When W_rolling_deficits == 0, W_stor_max_future resets to Soc_stor[t] so post-deficit
       full-storage periods do not block earlier deficit blocks.
     """
     sol = make_solution(intervals=4, nodes=1, lines=[], resolution=1.0)
     s, a, o = sol.static, sol.assets, sol.operations
-    s.storage_charge_eff[:] = 0.8
+    s.Eff_stor_chg[:] = 0.8
 
-    a.CstorageE[0, 3] = 10.0
-    a.CstorageP[0, 3] = 5.0
-    o.Mstorage[3, 0, 3] = 10.0  # Full at t=3 (after the deficit at t=2)
-    o.Mstorage[2, 0, 3] = 4.0   # Deficit occurs at t=2
-    o.Mstorage[1, 0, 3] = 8.4
-    o.Mstorage[0, 0, 3] = 2.0
+    a.C_stor_E[0, 3] = 10.0
+    a.C_stor_P[0, 3] = 5.0
+    o.Soc_stor[3, 0, 3] = 10.0  # Full at t=3 (after the deficit at t=2)
+    o.Soc_stor[2, 0, 3] = 4.0   # Deficit occurs at t=2
+    o.Soc_stor[1, 0, 3] = 8.4
+    o.Soc_stor[0, 0, 3] = 2.0
 
     InitStorageMinMaxFuture(sol, 3)
-    assert o.storage_min_future[0, 3] == pytest.approx(10.0, abs=1e-5)
-    assert o.storage_max_future[0, 3] == pytest.approx(10.0, abs=1e-5)
+    assert o.W_stor_min_future[0, 3] == pytest.approx(10.0, abs=1e-5)
+    assert o.W_stor_max_future[0, 3] == pytest.approx(10.0, abs=1e-5)
 
-    # At t=2, rolling_deficits is still 0 upon entering UpdateStorageMinMaxFuture, so storage_max_future resets to 4.0
-    o.rolling_deficits[0] = 0.0
+    # At t=2, W_rolling_deficits is still 0 upon entering UpdateStorageMinMaxFuture, so W_stor_max_future resets to 4.0
+    o.W_rolling_deficits[0] = 0.0
     UpdateStorageMinMaxFuture(sol, 2)
-    assert o.storage_min_future[0, 3] == pytest.approx(4.0, abs=1e-5)
-    assert o.storage_max_future[0, 3] == pytest.approx(4.0, abs=1e-5)
+    assert o.W_stor_min_future[0, 3] == pytest.approx(4.0, abs=1e-5)
+    assert o.W_stor_max_future[0, 3] == pytest.approx(4.0, abs=1e-5)
 
-    # Now deficit at t=2 activates rolling_deficits > 0 for t=1 and t=0
-    o.rolling_deficits[0] = 2.0
+    # Now deficit at t=2 activates W_rolling_deficits > 0 for t=1 and t=0
+    o.W_rolling_deficits[0] = 2.0
     UpdateStorageMinMaxFuture(sol, 1)
-    assert o.storage_min_future[0, 3] == pytest.approx(4.0, abs=1e-5)
-    assert o.storage_max_future[0, 3] == pytest.approx(8.4, abs=1e-5)
+    assert o.W_stor_min_future[0, 3] == pytest.approx(4.0, abs=1e-5)
+    assert o.W_stor_max_future[0, 3] == pytest.approx(8.4, abs=1e-5)
 
     UpdateStorageMinMaxFuture(sol, 0)
-    assert o.storage_min_future[0, 3] == pytest.approx(2.0, abs=1e-5)
-    assert o.storage_max_future[0, 3] == pytest.approx(8.4, abs=1e-5)
+    assert o.W_stor_min_future[0, 3] == pytest.approx(2.0, abs=1e-5)
+    assert o.W_stor_max_future[0, 3] == pytest.approx(8.4, abs=1e-5)
 
     # At t=0, future max SOC over [0, 2] is 8.4, so max energy headroom is (10.0 - 8.4) / 0.8 = 2.0 GW
     assert GetReverseStorageHeadroom(sol, 0, 0, 3) == pytest.approx(2.0, abs=1e-5)
 
     # Also check hydro min future envelope
-    o.Mreservoir[2, 0, 1] = 7.0
-    o.Mreservoir[1, 0, 1] = 3.5
+    o.Soc_hyd[2, 0, 1] = 7.0
+    o.Soc_hyd[1, 0, 1] = 3.5
     InitHydroMinFuture(sol, 2)
     UpdateHydroMinFuture(sol, 1)
-    assert o.hydro_min_future[0, 1] == pytest.approx(3.5, abs=1e-5)
+    assert o.W_hyd_min_future[0, 1] == pytest.approx(3.5, abs=1e-5)
 
 
 def test_update_rolling_deficits_hybrid_power_and_energy_caps(make_solution):
     """
     Verifies UpdateRollingDeficits enforces:
-    1. Paradigm B (Power Cap): New deficit at t is capped by unused storage discharge power (CstorageP - Mdischarge).
+    1. Paradigm B (Power Cap): New deficit at t is capped by unused storage discharge power (C_stor_P - P_discharge).
     2. Paradigm A (Energy Cap): Rolling deficit is clamped to deliverable future energy headroom
-       ((CstorageE - storage_max_future) * dis_eff / res), dropping immediately to 0 when storage saturates.
+       ((C_stor_E - W_stor_max_future) * Eff_stor_dis / res), dropping immediately to 0 when storage saturates.
     """
     sol = make_solution(intervals=3, nodes=1, lines=[], resolution=1.0)
     s, a, o = sol.static, sol.assets, sol.operations
-    s.storage_discha_eff[:] = 0.8
+    s.Eff_stor_dis[:] = 0.8
 
     # Node 0 has only B2 (s=3): P = 3.0 GW, E = 5.0 GWh
-    a.CstorageP[0, 3] = 3.0
-    a.CstorageE[0, 3] = 5.0
+    a.C_stor_P[0, 3] = 3.0
+    a.C_stor_E[0, 3] = 5.0
 
-    # Step t=2: Mdeficit = 10.0 GW, but B2 was already discharging 1.0 GW -> unused_dis_p = 2.0 GW (Paradigm B)
-    # storage_max_future = 0.0 -> max_deliv_p = 5.0 * 0.8 = 4.0 GW
-    o.Mdeficit[2, 0] = 10.0
-    o.Mdischarge[2, 0, 3] = 1.0
-    o.storage_max_future[0, 3] = 0.0
+    # Step t=2: P_deficit = 10.0 GW, but B2 was already discharging 1.0 GW -> unused_dis_p = 2.0 GW (Paradigm B)
+    # W_stor_max_future = 0.0 -> max_deliv_p = 5.0 * 0.8 = 4.0 GW
+    o.P_deficit[2, 0] = 10.0
+    o.P_discharge[2, 0, 3] = 1.0
+    o.W_stor_max_future[0, 3] = 0.0
 
     assert bool(UpdateRollingDeficits(sol, 2)) is True
-    assert o.rolling_deficits[0] == pytest.approx(2.0, abs=1e-5)
+    assert o.W_rolling_deficits[0] == pytest.approx(2.0, abs=1e-5)
 
-    # Step t=1: Mdeficit = 3.0 GW, Mdischarge = 0.0 -> unused_dis_p = 3.0 GW -> uncapped sum = 2.0 + 3.0 = 5.0 GW
-    # But storage_max_future = 1.0 GWh -> remaining E = 4.0 GWh -> max_deliv_p = 4.0 * 0.8 = 3.2 GW (Paradigm A)
-    o.Mdeficit[1, 0] = 3.0
-    o.Mdischarge[1, 0, 3] = 0.0
-    o.storage_max_future[0, 3] = 1.0
+    # Step t=1: P_deficit = 3.0 GW, P_discharge = 0.0 -> unused_dis_p = 3.0 GW -> uncapped sum = 2.0 + 3.0 = 5.0 GW
+    # But W_stor_max_future = 1.0 GWh -> remaining E = 4.0 GWh -> max_deliv_p = 4.0 * 0.8 = 3.2 GW (Paradigm A)
+    o.P_deficit[1, 0] = 3.0
+    o.P_discharge[1, 0, 3] = 0.0
+    o.W_stor_max_future[0, 3] = 1.0
 
     assert bool(UpdateRollingDeficits(sol, 1)) is True
-    assert o.rolling_deficits[0] == pytest.approx(3.2, abs=1e-5)
+    assert o.W_rolling_deficits[0] == pytest.approx(3.2, abs=1e-5)
 
-    # Step t=0: Battery was already 100% full at t=0 (storage_max_future = 5.0 GWh == CstorageE)
-    # Paradigm A immediately zeroes rolling_deficits in 1 step!
-    o.Mdeficit[0, 0] = 0.0
-    o.storage_max_future[0, 3] = 5.0
+    # Step t=0: Battery was already 100% full at t=0 (W_stor_max_future = 5.0 GWh == C_stor_E)
+    # Paradigm A immediately zeroes W_rolling_deficits in 1 step!
+    o.P_deficit[0, 0] = 0.0
+    o.W_stor_max_future[0, 3] = 5.0
 
     assert bool(UpdateRollingDeficits(sol, 0)) is False
-    assert o.rolling_deficits[0] == pytest.approx(0.0, abs=1e-5)
+    assert o.W_rolling_deficits[0] == pytest.approx(0.0, abs=1e-5)
 
 
 def test_setup_precharge_pools_and_fill_prechargers(make_solution):
     """
-    Verifies SetupPrechargePools grosses up charge_max_t by 1 / rt_eff and
-    FillPrechargers decrements rolling_deficits by post-loss deliverable power (allocated * rt_eff).
+    Verifies SetupPrechargePools grosses up W_charge_max by 1 / rt_eff and
+    FillPrechargers decrements W_rolling_deficits by post-loss deliverable power (allocated * rt_eff).
     """
     sol = make_solution(intervals=1, nodes=1, lines=[], resolution=1.0)
     s, a, o = sol.static, sol.assets, sol.operations
-    s.storage_charge_eff[3] = 0.8
-    s.storage_discha_eff[3] = 0.8  # rt_eff = 0.64
+    s.Eff_stor_chg[3] = 0.8
+    s.Eff_stor_dis[3] = 0.8  # rt_eff = 0.64
 
-    a.CstorageP[0, 3] = 5.0
-    a.CstorageE[0, 3] = 10.0
-    o.storage_max_future[0, 3] = 0.0
-    o.rolling_deficits[0] = 1.6  # needs 1.6 / 0.64 = 2.5 GW of charging power
+    a.C_stor_P[0, 3] = 5.0
+    a.C_stor_E[0, 3] = 10.0
+    o.W_stor_max_future[0, 3] = 0.0
+    o.W_rolling_deficits[0] = 1.6  # needs 1.6 / 0.64 = 2.5 GW of charging power
 
     has_fill = SetupPrechargePools(sol, 0)
     assert bool(has_fill) is True
-    assert bool(o.precharge_flag[0, 3]) is True
-    assert o.charge_max_t[0, 3] == pytest.approx(2.5, abs=1e-5)
-    assert o.fill_buffer[0] == pytest.approx(2.5, abs=1e-5)
+    assert bool(o.W_precharge_flag[0, 3]) is True
+    assert o.W_charge_max[0, 3] == pytest.approx(2.5, abs=1e-5)
+    assert o.W_fill[0] == pytest.approx(2.5, abs=1e-5)
 
-    # Supplying 2.5 GW of pre-charge power should reduce rolling_deficits by 2.5 * 0.64 = 1.6 to 0.0
+    # Supplying 2.5 GW of pre-charge power should reduce W_rolling_deficits by 2.5 * 0.64 = 1.6 to 0.0
     rem = FillPrechargers(sol, 0, 0, 2.5)
     assert rem == pytest.approx(0.0, abs=1e-5)
-    assert o.Mcharge[0, 0, 3] == pytest.approx(2.5, abs=1e-5)
-    assert o.rolling_deficits[0] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_charge[0, 0, 3] == pytest.approx(2.5, abs=1e-5)
+    assert o.W_rolling_deficits[0] == pytest.approx(0.0, abs=1e-5)
 
 
 def test_setup_storage_donors_intranode_and_internode(make_solution):
@@ -152,27 +152,27 @@ def test_setup_storage_donors_intranode_and_internode(make_solution):
     """
     sol = make_solution(intervals=1, nodes=2, lines=[(0, 1, 1.0, 10.0)])
     s, a, o = sol.static, sol.assets, sol.operations
-    s.storage_discha_eff[:] = 1.0
+    s.Eff_stor_dis[:] = 1.0
 
     for n in (0, 1):
         for tier in range(4):
-            a.CstorageP[n, tier] = 2.0
-            a.CstorageE[n, tier] = 10.0
-            o.storage_min_future[n, tier] = 5.0
+            a.C_stor_P[n, tier] = 2.0
+            a.C_stor_E[n, tier] = 10.0
+            o.W_stor_min_future[n, tier] = 5.0
 
     # Node 0 has a rolling deficit and is pre-charging s=2 (bess4h)
-    o.rolling_deficits[0] = 1.0
-    o.precharge_flag[0, 2] = True
+    o.W_rolling_deficits[0] = 1.0
+    o.W_precharge_flag[0, 2] = True
 
     # Node 1 has no rolling deficit
-    o.rolling_deficits[1] = 0.0
+    o.W_rolling_deficits[1] = 0.0
 
     SetupStorageDonors(sol, 0)
 
     # At deficient Node 0: s=0 (olphes) and s=1 (clphes) can donate (s < 2), but s=2 and s=3 cannot
-    assert list(o.trickling_flag[0]) == [True, True, False, False]
+    assert list(o.W_trickling_flag[0]) == [True, True, False, False]
     # At non-deficient Node 1: all tiers s=0..3 can donate
-    assert list(o.trickling_flag[1]) == [True, True, True, True]
+    assert list(o.W_trickling_flag[1]) == [True, True, True, True]
 
 
 def test_reverse_pass_hydro_resolves_power_constrained_deficit(make_solution):
@@ -187,27 +187,27 @@ def test_reverse_pass_hydro_resolves_power_constrained_deficit(make_solution):
     """
     sol = make_solution(intervals=3, nodes=1, lines=[], resolution=1.0)
     s, a, o = sol.static, sol.assets, sol.operations
-    s.storage_charge_eff[:] = 1.0
-    s.storage_discha_eff[:] = 1.0
+    s.Eff_stor_chg[:] = 1.0
+    s.Eff_stor_dis[:] = 1.0
 
-    a.ChydP[0, 1], a.ChydE[0, 1], o.Mreservoir_init[0, 1] = 2.0, 20.0, 10.0
-    a.CstorageP[0, 3], a.CstorageE[0, 3], o.Mstorage_init[0, 3] = 2.0, 2.0, 0.0
+    a.C_hyd_P[0, 1], a.C_hyd_E[0, 1], o.Soc0_hyd[0, 1] = 2.0, 20.0, 10.0
+    a.C_stor_P[0, 3], a.C_stor_E[0, 3], o.Soc0_stor[0, 3] = 2.0, 2.0, 0.0
 
-    o.Mnetload[0, 0] = 0.0
-    o.Mnetload[1, 0] = 3.5
-    o.Mnetload[2, 0] = -2.0
+    o.P_netload[0, 0] = 0.0
+    o.P_netload[1, 0] = 3.5
+    o.P_netload[2, 0] = -2.0
 
     ForwardPassRenewables(sol)
-    assert o.Mdeficit[1, 0] == pytest.approx(1.5, abs=1e-5)
-    assert o.Mstorage[2, 0, 3] == pytest.approx(2.0, abs=1e-5)  # Full at t=2
+    assert o.P_deficit[1, 0] == pytest.approx(1.5, abs=1e-5)
+    assert o.Soc_stor[2, 0, 3] == pytest.approx(2.0, abs=1e-5)  # Full at t=2
 
     ReversePassHydro(sol)
     UpdateDynamics(sol)
 
-    assert o.Mhydro[0, 0, 1] == pytest.approx(1.5, abs=1e-5)
-    assert o.Mcharge[0, 0, 3] == pytest.approx(1.5, abs=1e-5)
-    assert o.Mdischarge[1, 0, 3] == pytest.approx(1.5, abs=1e-5)
-    assert o.Mdeficit[1, 0] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_hyd[0, 0, 1] == pytest.approx(1.5, abs=1e-5)
+    assert o.P_charge[0, 0, 3] == pytest.approx(1.5, abs=1e-5)
+    assert o.P_discharge[1, 0, 3] == pytest.approx(1.5, abs=1e-5)
+    assert o.P_deficit[1, 0] == pytest.approx(0.0, abs=1e-5)
 
 
 def test_stall_detection_write_off(make_solution):
@@ -216,22 +216,22 @@ def test_stall_detection_write_off(make_solution):
     o = sol.operations
 
     InitStallTracking(sol)
-    o.rolling_deficits[0] = 5.0
+    o.W_rolling_deficits[0] = 5.0
 
     # First check establishes the baseline checkpoint from STALL_CHECKPOINT_SENTINEL (counter remains 0)
     WriteOffStalledHydroNodes(sol)
-    assert o.stall_checkpoint[0] == pytest.approx(5.0, abs=1e-5)
-    assert o.stall_counter[0] == 0
+    assert o.W_stall_checkpoint[0] == pytest.approx(5.0, abs=1e-5)
+    assert o.W_stall_counter[0] == 0
 
     for step in range(STALL_PATIENCE - 1):
         WriteOffStalledHydroNodes(sol)
-        assert o.rolling_deficits[0] == pytest.approx(5.0, abs=1e-5)
-        assert o.stall_counter[0] == step + 1
+        assert o.W_rolling_deficits[0] == pytest.approx(5.0, abs=1e-5)
+        assert o.W_stall_counter[0] == step + 1
 
     # On the STALL_PATIENCE-th consecutive check without shrinkage >= STALL_MIN_DELTA, backlog is written off
     WriteOffStalledHydroNodes(sol)
-    assert o.rolling_deficits[0] == pytest.approx(0.0, abs=1e-5)
-    assert o.stall_counter[0] == 0
+    assert o.W_rolling_deficits[0] == pytest.approx(0.0, abs=1e-5)
+    assert o.W_stall_counter[0] == 0
 
 
 def test_local_and_network_trickle_tier_and_trickle_peak(make_solution):
@@ -243,21 +243,21 @@ def test_local_and_network_trickle_tier_and_trickle_peak(make_solution):
     # 2 nodes connected by line 0->1 with eff = 0.8, cap = 20.0
     sol = make_solution(intervals=1, nodes=2, lines=[(0, 1, 0.8, 20.0)], resolution=1.0)
     s, a, o = sol.static, sol.assets, sol.operations
-    s.storage_charge_eff[:] = 1.0
-    s.storage_discha_eff[:] = 1.0
+    s.Eff_stor_chg[:] = 1.0
+    s.Eff_stor_dis[:] = 1.0
 
-    # Node 1 has a 2h battery (s=3) with P = 10.0 GW, E = 20.0 GWh, storage_max_future = 0.0
-    a.CstorageP[1, 3] = 10.0
-    a.CstorageE[1, 3] = 20.0
-    o.storage_max_future[1, 3] = 0.0
+    # Node 1 has a 2h battery (s=3) with P = 10.0 GW, E = 20.0 GWh, W_stor_max_future = 0.0
+    a.C_stor_P[1, 3] = 10.0
+    a.C_stor_E[1, 3] = 20.0
+    o.W_stor_max_future[1, 3] = 0.0
 
     # Give each of the 6 flexible tiers 1.0 GW capacity at Node 1 (local) and Node 0 (neighbour),
     # except limit biomass annual fuel budget to 1.5 GWh total (so local biom uses 1.0, neighbour biom only has 0.5 budget!)
     for k in range(3):
-        a.Cpeak[1, k] = 1.0
-        a.Cpeak[0, k] = 1.0
-    s.Bpeak[0, 0] = 1.5   # Biomass budget = 1.5 GWh
-    s.Bpeak[0, 1] = 10.0  # Biogas budget = 10.0 GWh
+        a.C_peak[1, k] = 1.0
+        a.C_peak[0, k] = 1.0
+    s.B_peak[0, 0] = 1.5   # Biomass budget = 1.5 GWh
+    s.B_peak[0, 1] = 10.0  # Biogas budget = 10.0 GWh
     ResetAnnualBudgets(sol)
 
     # Node 1 needs 4.6 GW of pre-charge power:
@@ -267,62 +267,62 @@ def test_local_and_network_trickle_tier_and_trickle_peak(make_solution):
     # 4. Network biogas (N0, k=1): dispatches 1.0 GW -> N1 receives 1.0 * 0.8 = 0.8 GW (rem = 1.4)
     # 5. Local OCGT (N1, k=2): dispatches 1.0 GW -> delivers 1.0 GW (rem = 0.4)
     # 6. Network OCGT (N0, k=2): N1 needs 0.4 GW -> N0 dispatches 0.4 / 0.8 = 0.5 GW (rem = 0.0)
-    o.rolling_deficits[1] = 4.6
+    o.W_rolling_deficits[1] = 4.6
     assert bool(SetupPrechargePools(sol, 0)) is True
     TricklePeak(sol, 0)
 
-    assert o.Mpeak[0, 1, 0] == pytest.approx(1.0, abs=1e-5)
-    assert o.Mpeak[0, 0, 0] == pytest.approx(0.5, abs=1e-5)
-    assert o.remaining_peak_budget[0, 0] == pytest.approx(0.0, abs=1e-5)
-    assert o.Mpeak[0, 1, 1] == pytest.approx(1.0, abs=1e-5)
-    assert o.Mpeak[0, 0, 1] == pytest.approx(1.0, abs=1e-5)
-    assert o.Mpeak[0, 1, 2] == pytest.approx(1.0, abs=1e-5)
-    assert o.Mpeak[0, 0, 2] == pytest.approx(0.5, abs=1e-5)
-    assert o.Mcharge[0, 1, 3] == pytest.approx(4.6, abs=1e-5)
-    assert o.rolling_deficits[1] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_peak[0, 1, 0] == pytest.approx(1.0, abs=1e-5)
+    assert o.P_peak[0, 0, 0] == pytest.approx(0.5, abs=1e-5)
+    assert o.W_rem_peak_budget[0, 0] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_peak[0, 1, 1] == pytest.approx(1.0, abs=1e-5)
+    assert o.P_peak[0, 0, 1] == pytest.approx(1.0, abs=1e-5)
+    assert o.P_peak[0, 1, 2] == pytest.approx(1.0, abs=1e-5)
+    assert o.P_peak[0, 0, 2] == pytest.approx(0.5, abs=1e-5)
+    assert o.P_charge[0, 1, 3] == pytest.approx(4.6, abs=1e-5)
+    assert o.W_rolling_deficits[1] == pytest.approx(0.0, abs=1e-5)
 
     # Also verify LocalTrickleTier and NetworkTrickleTier can be invoked individually
-    o.rolling_deficits[1] = 0.4
+    o.W_rolling_deficits[1] = 0.4
     SetupPrechargePools(sol, 0)
     LocalTrickleTier(sol, 0, 2)  # N1 local gas already at 1.0 GW cap -> 0 transfer
-    assert o.rolling_deficits[1] == pytest.approx(0.4, abs=1e-5)
+    assert o.W_rolling_deficits[1] == pytest.approx(0.4, abs=1e-5)
     NetworkTrickleTier(sol, 0, 2)  # N0 gas has 0.5 GW left -> sends 0.5 * 0.8 = 0.4 GW to N1
-    assert o.Mpeak[0, 0, 2] == pytest.approx(1.0, abs=1e-5)
-    assert o.rolling_deficits[1] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_peak[0, 0, 2] == pytest.approx(1.0, abs=1e-5)
+    assert o.W_rolling_deficits[1] == pytest.approx(0.0, abs=1e-5)
 
 
 def test_reverse_pass_peak_direct_and_simulate(make_solution):
     """
     Directly tests ReversePassPeak + UpdateDynamics with round-trip storage efficiency < 1.0:
     Verifies ReversePassPeak grosses up t=0 peak generation by 1 / rt_eff to pre-charge
-    a battery ahead of a t=1 demand spike, and UpdateDynamics discharges it to eliminate Mdeficit.
+    a battery ahead of a t=1 demand spike, and UpdateDynamics discharges it to eliminate P_deficit.
     """
     sol = make_solution(intervals=2, nodes=1, lines=[], resolution=1.0)
     s, a, o = sol.static, sol.assets, sol.operations
-    s.storage_charge_eff[:] = 0.8
-    s.storage_discha_eff[:] = 0.8  # rt_eff = 0.64
+    s.Eff_stor_chg[:] = 0.8
+    s.Eff_stor_dis[:] = 0.8  # rt_eff = 0.64
 
     # Node 0 has 3.0 GW OCGT (k=2) and a 2h battery (s=3, P=2.0 GW, E=4.0 GWh, init=0.0)
-    a.Cpeak[0, 2] = 3.0
-    a.CstorageP[0, 3], a.CstorageE[0, 3], o.Mstorage_init[0, 3] = 2.0, 4.0, 0.0
+    a.C_peak[0, 2] = 3.0
+    a.C_stor_P[0, 3], a.C_stor_E[0, 3], o.Soc0_stor[0, 3] = 2.0, 4.0, 0.0
 
     # t=0: netload = 0.5 GW (OCGT dispatches 0.5 GW in ForwardPassPeak, leaving 2.5 GW spare)
     # t=1: netload = 4.28 GW (OCGT dispatches 3.0 GW in ForwardPassPeak, leaving 1.28 GW deficit)
-    o.Mnetload[0, 0] = 0.5
-    o.Mnetload[1, 0] = 4.28
+    o.P_netload[0, 0] = 0.5
+    o.P_netload[1, 0] = 4.28
 
     ForwardPassRenewables(sol)
     ForwardPassPeak(sol)
-    assert o.Mdeficit[1, 0] == pytest.approx(1.28, abs=1e-5)
+    assert o.P_deficit[1, 0] == pytest.approx(1.28, abs=1e-5)
 
     # Direct call to ReversePassPeak: meeting 1.28 GW deficit with rt_eff=0.64 requires 1.28 / 0.64 = 2.0 GW charge at t=0
     ReversePassPeak(sol)
     UpdateDynamics(sol)
 
-    assert o.Mpeak[0, 0, 2] == pytest.approx(2.5, abs=1e-5)  # 0.5 + 2.0 pre-charge
-    assert o.Mcharge[0, 0, 3] == pytest.approx(2.0, abs=1e-5)
-    assert o.Mdischarge[1, 0, 3] == pytest.approx(1.28, abs=1e-5)
-    assert o.Mdeficit[1, 0] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_peak[0, 0, 2] == pytest.approx(2.5, abs=1e-5)  # 0.5 + 2.0 pre-charge
+    assert o.P_charge[0, 0, 3] == pytest.approx(2.0, abs=1e-5)
+    assert o.P_discharge[1, 0, 3] == pytest.approx(1.28, abs=1e-5)
+    assert o.P_deficit[1, 0] == pytest.approx(0.0, abs=1e-5)
 
 
 def test_simulate_early_exits_and_infeasibility_bound(make_solution):
@@ -330,13 +330,13 @@ def test_simulate_early_exits_and_infeasibility_bound(make_solution):
     # Case 1: Deficit exceeds 0.9 * total_peak_headroom -> rejected immediately without ReversePassPeak
     sol = make_solution(intervals=2, nodes=1, lines=[], resolution=1.0)
     a, o = sol.assets, sol.operations
-    a.Cpeak[0, 2] = 1.0  # Max 1.0 GW per interval
-    a.CstorageP[0, 3], a.CstorageE[0, 3] = 2.0, 4.0
-    o.Mnetload[0, 0] = 0.0   # 1.0 GWh spare peak headroom at t=0
-    o.Mnetload[1, 0] = 3.0   # After 1.0 GW peak at t=1, 2.0 GWh deficit > 0.9 * 1.0 GWh remaining headroom
+    a.C_peak[0, 2] = 1.0  # Max 1.0 GW per interval
+    a.C_stor_P[0, 3], a.C_stor_E[0, 3] = 2.0, 4.0
+    o.P_netload[0, 0] = 0.0   # 1.0 GWh spare peak headroom at t=0
+    o.P_netload[1, 0] = 3.0   # After 1.0 GW peak at t=1, 2.0 GWh deficit > 0.9 * 1.0 GWh remaining headroom
 
     Simulate(sol)
     assert sol.feasible is False
     assert sol.simulated is True
     # ReversePassPeak was skipped, so no pre-charging occurred at t=0
-    assert o.Mcharge[0, 0, 3] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_charge[0, 0, 3] == pytest.approx(0.0, abs=1e-5)

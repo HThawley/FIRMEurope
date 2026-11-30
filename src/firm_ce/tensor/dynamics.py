@@ -1,6 +1,14 @@
-from numba import njit  # type: ignore
+"""
+Atomic nodal energy balance, storage/hydro dispatch, and state-of-charge (SOC) kernels.
+
+At any timestep `t` and node `n`, the nodal power balance invariant is:
+    P_unbalanced[t, n] = P_netload[t, n] - P_import[t, n]
+    Residual           = P_unbalanced[t, n] + sum_s(P_charge - P_discharge) - sum_h(P_hyd) - sum_k(P_peak)
+where `Residual > 0` is unserved power (`P_deficit[t, n]`) and `Residual < 0` is surplus (`-P_curtail[t, n]`).
+"""
 
 from firm_ce.common.constants import FASTMATH, BOUNDSCHECK, TOLERANCE
+from firm_ce.common.jit_overload import njit
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
@@ -11,7 +19,7 @@ def any_gt_1d(arr, tol):
     return False
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def any_gt_2d(arr, tol):
     for i in range(arr.shape[0]):
         for j in range(arr.shape[1]):
@@ -22,117 +30,116 @@ def any_gt_2d(arr, tol):
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateUnbalancedt(solution, t):
-    for n in range(solution.static.nodes):
-        solution.operations.Munbalanced[t, n] = solution.operations.Mnetload[t, n] - solution.operations.Mimport[t, n]
+    """Updates nodal netload after accounting for net transmission imports at timestep `t`."""
+    for n in range(solution.static.N_nodes):
+        solution.operations.P_unbalanced[t, n] = solution.operations.P_netload[t, n] - solution.operations.P_import[t, n]
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def GetHydroMinGen(solution, t, n, h):
-    """Must-run power floor (MW) for hydro asset h when inflow exceeds reservoir capacity."""
-    res = solution.static.resolution
-    prev_soc = solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
-    inflow_e = solution.static.TShyd_inflow[t, n, h]
-    excess_p = (prev_soc + inflow_e - solution.assets.ChydE[n, h]) / res
-    return max(0.0, min(solution.assets.ChydP[n, h], excess_p))
+    """Must-run power floor (GW) for hydro asset `h` when natural inflow exceeds remaining reservoir capacity."""
+    prev_soc = solution.operations.Soc0_hyd[n, h] if t == 0 else solution.operations.Soc_hyd[t - 1, n, h]
+    excess_p = (prev_soc + solution.static.Infl_hyd[t, n, h] - solution.assets.C_hyd_E[n, h]) / solution.static.resolution
+    return max(0.0, min(solution.assets.C_hyd_P[n, h], excess_p))
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def GetPhesMinGen(solution, t, n):
-    """Must-run power floor (MW) for open-loop PHES (s=0) when inflow exceeds storage capacity."""
-    res = solution.static.resolution
-    prev_soc = solution.operations.Mstorage_init[n, 0] if t == 0 else solution.operations.Mstorage[t - 1, n, 0]
-    inflow_e = solution.static.TSphes_inflow[t, n]
-    excess_p = (prev_soc + inflow_e - solution.assets.CstorageE[n, 0]) * solution.static.storage_discha_eff[0] / res
-    return max(0.0, min(solution.assets.CstorageP[n, 0], excess_p))
+    """Must-run power floor (GW) for open-loop PHES (`s=0`) when natural inflow exceeds remaining storage capacity."""
+    prev_soc = solution.operations.Soc0_stor[n, 0] if t == 0 else solution.operations.Soc_stor[t - 1, n, 0]
+    excess_e = prev_soc + solution.static.Infl_phes[t, n] - solution.assets.C_stor_E[n, 0]
+    excess_p = excess_e * solution.static.Eff_stor_dis[0] / solution.static.resolution
+    return max(0.0, min(solution.assets.C_stor_P[n, 0], excess_p))
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def GetNaiveCurtailDeficit(solution, t):
+    """
+    Step 1 of ForwardPassRenewables: locks in must-run hydro and open-loop PHES spill-prevention floors,
+    resets step `t` storage charge/discharge arrays, and partitions remaining load into `P_deficit` vs `P_curtail`.
+    """
     has_deficit = False
     has_curtail = False
-    for n in range(solution.static.nodes):
-        unbal = solution.operations.Munbalanced[t, n]
+    for n in range(solution.static.N_nodes):
+        unbal = solution.operations.P_unbalanced[t, n]
 
-        for h in range(solution.static.nhyd):
+        for h in range(solution.static.N_hyd):
             min_hyd = GetHydroMinGen(solution, t, n, h)
-            solution.operations.Mhydro[t, n, h] = min_hyd
+            solution.operations.P_hyd[t, n, h] = min_hyd
             unbal -= min_hyd
 
         min_phes = GetPhesMinGen(solution, t, n)
-        solution.operations.Mdischarge[t, n, 0] = min_phes
-        solution.operations.Mcharge[t, n, 0] = 0.0
-        for s in range(1, solution.static.nstor):
-            solution.operations.Mdischarge[t, n, s] = 0.0
-            solution.operations.Mcharge[t, n, s] = 0.0
+        solution.operations.P_discharge[t, n, 0] = min_phes
+        solution.operations.P_charge[t, n, 0] = 0.0
+        for s in range(1, solution.static.N_stor):
+            solution.operations.P_discharge[t, n, s] = 0.0
+            solution.operations.P_charge[t, n, s] = 0.0
         unbal -= min_phes
 
         if unbal > TOLERANCE:
-            solution.operations.Mdeficit[t, n] = unbal
-            solution.operations.Mcurtail[t, n] = 0.0
+            solution.operations.P_deficit[t, n] = unbal
+            solution.operations.P_curtail[t, n] = 0.0
             has_deficit = True
         elif unbal < -TOLERANCE:
-            solution.operations.Mdeficit[t, n] = 0.0
-            solution.operations.Mcurtail[t, n] = -unbal
+            solution.operations.P_deficit[t, n] = 0.0
+            solution.operations.P_curtail[t, n] = -unbal
             has_curtail = True
         else:
-            solution.operations.Mdeficit[t, n] = 0.0
-            solution.operations.Mcurtail[t, n] = 0.0
+            solution.operations.P_deficit[t, n] = 0.0
+            solution.operations.P_curtail[t, n] = 0.0
 
-    solution.operations.has_deficit_t = has_deficit
-    solution.operations.has_curtail_t = has_curtail
+    solution.operations.W_has_deficit = has_deficit
+    solution.operations.W_has_curtail = has_curtail
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def _charge_local_node(solution, t, n, unbal):
-    """Charges local storage at node n from shortest to longest duration (s = nstor-1 -> 0)."""
+    """Charges local storage from shortest to longest duration (`s = 3 -> 0`) when `unbal < 0`."""
     res = solution.static.resolution
-    for s in range(solution.static.nstor - 1, -1, -1):
-        prev_soc = solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
+    for s in range(solution.static.N_stor - 1, -1, -1):
+        prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
         if s == 0:
-            prev_soc += solution.static.TSphes_inflow[t, n]
-
-        charge_cap = (solution.assets.CstorageE[n, s] - prev_soc) / solution.static.storage_charge_eff[s] / res
-        charge_amt = max(0.0, min(-unbal, solution.assets.CstorageP[n, s], charge_cap))
-        solution.operations.Mcharge[t, n, s] = charge_amt
+            prev_soc += solution.static.Infl_phes[t, n]
+        charge_cap = (solution.assets.C_stor_E[n, s] - prev_soc) / solution.static.Eff_stor_chg[s] / res
+        charge_amt = max(0.0, min(-unbal, solution.assets.C_stor_P[n, s], charge_cap))
+        solution.operations.P_charge[t, n, s] = charge_amt
         unbal += charge_amt
     return unbal
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def _discharge_local_storage_tiers(solution, t, n, unbal):
-    """Discharges local storage at node n from shortest to longest duration (s = nstor-1 -> 0)."""
+    """Discharges local storage from shortest to longest duration (`s = 3 -> 0`) when `unbal > 0`."""
     res = solution.static.resolution
-    for s in range(solution.static.nstor - 1, -1, -1):
-        if solution.operations.Mcharge[t, n, s] > TOLERANCE:
+    for s in range(solution.static.N_stor - 1, -1, -1):
+        if solution.operations.P_charge[t, n, s] > TOLERANCE:
             continue
-        prev_soc = solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
+        prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
         if s == 0:
-            prev_soc += solution.static.TSphes_inflow[t, n]
-
-        rem_p = solution.assets.CstorageP[n, s] - solution.operations.Mdischarge[t, n, s]
-        rem_e = prev_soc * solution.static.storage_discha_eff[s] / res - solution.operations.Mdischarge[t, n, s]
+            prev_soc += solution.static.Infl_phes[t, n]
+        rem_p = solution.assets.C_stor_P[n, s] - solution.operations.P_discharge[t, n, s]
+        rem_e = prev_soc * solution.static.Eff_stor_dis[s] / res - solution.operations.P_discharge[t, n, s]
         discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
-        solution.operations.Mdischarge[t, n, s] += discharge_amt
+        solution.operations.P_discharge[t, n, s] += discharge_amt
         unbal -= discharge_amt
     return unbal
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def _discharge_local_hydro_tier(solution, t, n, h, unbal):
-    """Discharges local hydro asset h at node n against remaining positive unbal."""
+    """Discharges local hydro asset `h` against remaining positive `unbal`."""
     res = solution.static.resolution
-    prev_soc = solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
-    inflow_e = solution.static.TShyd_inflow[t, n, h]
-    rem_p = solution.assets.ChydP[n, h] - solution.operations.Mhydro[t, n, h]
-    rem_e = (prev_soc + inflow_e) / res - solution.operations.Mhydro[t, n, h]
+    prev_soc = solution.operations.Soc0_hyd[n, h] if t == 0 else solution.operations.Soc_hyd[t - 1, n, h]
+    rem_p = solution.assets.C_hyd_P[n, h] - solution.operations.P_hyd[t, n, h]
+    rem_e = (prev_soc + solution.static.Infl_hyd[t, n, h]) / res - solution.operations.P_hyd[t, n, h]
     discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
-    solution.operations.Mhydro[t, n, h] += discharge_amt
+    solution.operations.P_hyd[t, n, h] += discharge_amt
     return unbal - discharge_amt
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def _discharge_local_node(solution, t, n, unbal):
-    """Discharges pondage (h=0) -> storage (s=3..0) -> seasonal reservoir (h=1)."""
+    """Local reserve discharge merit order: pondage (h=0) -> storage (s=3..0) -> seasonal reservoir (h=1)."""
     unbal = _discharge_local_hydro_tier(solution, t, n, 0, unbal)
     unbal = _discharge_local_storage_tiers(solution, t, n, unbal)
     unbal = _discharge_local_hydro_tier(solution, t, n, 1, unbal)
@@ -143,138 +150,136 @@ def _discharge_local_node(solution, t, n, unbal):
 def UpdateLocalChargeDischarge(solution, t):
     """
     Fused local storage charge/discharge pass after initial network curtailment balancing.
-    Uses must-run hydro/PHES floors already populated by GetNaiveCurtailDeficit.
+    Uses must-run hydro/PHES floors already populated by `GetNaiveCurtailDeficit`.
     """
     has_deficit = False
     has_curtail = False
 
-    for n in range(solution.static.nodes):
+    for n in range(solution.static.N_nodes):
         unbal = (
-            solution.operations.Munbalanced[t, n]
-            - solution.operations.Mhydro[t, n, 0]
-            - solution.operations.Mhydro[t, n, 1]
-            - solution.operations.Mdischarge[t, n, 0]
+            solution.operations.P_unbalanced[t, n]
+            - solution.operations.P_hyd[t, n, 0]
+            - solution.operations.P_hyd[t, n, 1]
+            - solution.operations.P_discharge[t, n, 0]
         )
 
         if unbal < -TOLERANCE:
             unbal = _charge_local_node(solution, t, n, unbal)
-            solution.operations.Mdeficit[t, n] = 0.0
+            solution.operations.P_deficit[t, n] = 0.0
             if unbal < -TOLERANCE:
-                solution.operations.Mcurtail[t, n] = -unbal
+                solution.operations.P_curtail[t, n] = -unbal
                 has_curtail = True
             else:
-                solution.operations.Mcurtail[t, n] = 0.0
+                solution.operations.P_curtail[t, n] = 0.0
 
         elif unbal > TOLERANCE:
             unbal = _discharge_local_node(solution, t, n, unbal)
-            solution.operations.Mcurtail[t, n] = 0.0
+            solution.operations.P_curtail[t, n] = 0.0
             if unbal > TOLERANCE:
-                solution.operations.Mdeficit[t, n] = unbal
+                solution.operations.P_deficit[t, n] = unbal
                 has_deficit = True
             else:
-                solution.operations.Mdeficit[t, n] = 0.0
+                solution.operations.P_deficit[t, n] = 0.0
         else:
-            solution.operations.Mdeficit[t, n] = 0.0
-            solution.operations.Mcurtail[t, n] = 0.0
+            solution.operations.P_deficit[t, n] = 0.0
+            solution.operations.P_curtail[t, n] = 0.0
 
-    solution.operations.has_deficit_t = has_deficit
-    solution.operations.has_curtail_t = has_curtail
+    solution.operations.W_has_deficit = has_deficit
+    solution.operations.W_has_curtail = has_curtail
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateLocalCharge(solution, t):
+    """Recalculates local storage charging after importing surplus power from other nodes."""
     has_deficit = False
     has_curtail = False
 
-    for n in range(solution.static.nodes):
-        unbal = solution.operations.Munbalanced[t, n]
+    for n in range(solution.static.N_nodes):
+        unbal = solution.operations.P_unbalanced[t, n]
 
-        for h in range(solution.static.nhyd):
-            unbal -= solution.operations.Mhydro[t, n, h]
-        for s in range(solution.static.nstor):
-            unbal -= solution.operations.Mdischarge[t, n, s]
-            solution.operations.Mcharge[t, n, s] = 0.0
+        for h in range(solution.static.N_hyd):
+            unbal -= solution.operations.P_hyd[t, n, h]
+        for s in range(solution.static.N_stor):
+            unbal -= solution.operations.P_discharge[t, n, s]
+            solution.operations.P_charge[t, n, s] = 0.0
 
-        solution.operations.Mdeficit[t, n] = 0.0
-        solution.operations.Mcurtail[t, n] = 0.0
+        solution.operations.P_deficit[t, n] = 0.0
+        solution.operations.P_curtail[t, n] = 0.0
 
         if unbal < -TOLERANCE:
             unbal = _charge_local_node(solution, t, n, unbal)
             if unbal < -TOLERANCE:
-                solution.operations.Mcurtail[t, n] = -unbal
+                solution.operations.P_curtail[t, n] = -unbal
                 has_curtail = True
         elif unbal > TOLERANCE:
-            solution.operations.Mdeficit[t, n] = unbal
+            solution.operations.P_deficit[t, n] = unbal
             has_deficit = True
 
-    solution.operations.has_curtail_t = has_curtail
-    solution.operations.has_deficit_t = has_deficit
+    solution.operations.W_has_curtail = has_curtail
+    solution.operations.W_has_deficit = has_deficit
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateLocalDischarge(solution, t):
+    """Recalculates local reserve discharging after committing reserve exports to other nodes."""
     has_deficit = False
     has_curtail = False
 
-    for n in range(solution.static.nodes):
-        unbal = solution.operations.Munbalanced[t, n]
+    for n in range(solution.static.N_nodes):
+        unbal = solution.operations.P_unbalanced[t, n]
 
-        for s in range(solution.static.nstor):
-            unbal += solution.operations.Mcharge[t, n, s]
+        for s in range(solution.static.N_stor):
+            unbal += solution.operations.P_charge[t, n, s]
 
         min_phes = GetPhesMinGen(solution, t, n)
-        solution.operations.Mdischarge[t, n, 0] = min_phes
+        solution.operations.P_discharge[t, n, 0] = min_phes
         unbal -= min_phes
-        for s in range(1, solution.static.nstor):
-            solution.operations.Mdischarge[t, n, s] = 0.0
+        for s in range(1, solution.static.N_stor):
+            solution.operations.P_discharge[t, n, s] = 0.0
 
-        for h in range(solution.static.nhyd):
+        for h in range(solution.static.N_hyd):
             min_hyd = GetHydroMinGen(solution, t, n, h)
-            solution.operations.Mhydro[t, n, h] = min_hyd
+            solution.operations.P_hyd[t, n, h] = min_hyd
             unbal -= min_hyd
 
         if unbal > TOLERANCE:
             unbal = _discharge_local_node(solution, t, n, unbal)
             if unbal > TOLERANCE:
-                solution.operations.Mdeficit[t, n] = unbal
-                solution.operations.Mcurtail[t, n] = 0.0
+                solution.operations.P_deficit[t, n] = unbal
+                solution.operations.P_curtail[t, n] = 0.0
                 has_deficit = True
             else:
-                solution.operations.Mdeficit[t, n] = 0.0
-                solution.operations.Mcurtail[t, n] = 0.0
+                solution.operations.P_deficit[t, n] = 0.0
+                solution.operations.P_curtail[t, n] = 0.0
         elif unbal < -TOLERANCE:
-            solution.operations.Mdeficit[t, n] = 0.0
-            solution.operations.Mcurtail[t, n] = -unbal
+            solution.operations.P_deficit[t, n] = 0.0
+            solution.operations.P_curtail[t, n] = -unbal
             has_curtail = True
         else:
-            solution.operations.Mdeficit[t, n] = 0.0
-            solution.operations.Mcurtail[t, n] = 0.0
+            solution.operations.P_deficit[t, n] = 0.0
+            solution.operations.P_curtail[t, n] = 0.0
 
-    solution.operations.has_deficit_t = has_deficit
-    solution.operations.has_curtail_t = has_curtail
+    solution.operations.W_has_deficit = has_deficit
+    solution.operations.W_has_curtail = has_curtail
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def GetLongDurSurplust(solution, t, Msurplust):
+    """Populates `Msurplust[n]` with remaining discharge headroom from seasonal hydro (`h=1`) and PHES (`s=1, 0`)."""
     res = solution.static.resolution
     has_surplus = False
-    for n in range(solution.static.nodes):
-        surplus = 0.0
-        # Seasonal Reservoir (h=1)
-        h = 1
-        prev_soc = solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
-        inflow_e = solution.static.TShyd_inflow[t, n, h]
-        discharge_cap = (prev_soc + inflow_e) / res
-        surplus += max(0.0, min(solution.assets.ChydP[n, h], discharge_cap) - solution.operations.Mhydro[t, n, h])
+    for n in range(solution.static.N_nodes):
+        prev_hyd = solution.operations.Soc0_hyd[n, 1] if t == 0 else solution.operations.Soc_hyd[t - 1, n, 1]
+        discharge_cap_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, 1]) / res
+        surplus = max(0.0, min(solution.assets.C_hyd_P[n, 1], discharge_cap_hyd) - solution.operations.P_hyd[t, n, 1])
 
-        # Closed-loop/New PHES (s=1) & Open-loop PHES (s=0)
         for s in (1, 0):
-            prev_soc = solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
+            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
             if s == 0:
-                prev_soc += solution.static.TSphes_inflow[t, n]
-            discharge_cap = prev_soc * solution.static.storage_discha_eff[s] / res
+                prev_soc += solution.static.Infl_phes[t, n]
+            discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
             surplus += max(
-                0.0, min(solution.assets.CstorageP[n, s], discharge_cap) - solution.operations.Mdischarge[t, n, s]
+                0.0, min(solution.assets.C_stor_P[n, s], discharge_cap_sto) - solution.operations.P_discharge[t, n, s]
             )
 
         Msurplust[n] = surplus
@@ -285,23 +290,19 @@ def GetLongDurSurplust(solution, t, Msurplust):
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def GetShortDurSurplust(solution, t, Msurplust):
+    """Populates `Msurplust[n]` with remaining discharge headroom from pondage (`h=0`) and batteries (`s=3, 2`)."""
     res = solution.static.resolution
     has_surplus = False
-    for n in range(solution.static.nodes):
-        surplus = 0.0
-        # Pondage (h=0)
-        h = 0
-        prev_soc = solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
-        inflow_e = solution.static.TShyd_inflow[t, n, h]
-        discharge_cap = (prev_soc + inflow_e) / res
-        surplus += max(0.0, min(solution.assets.ChydP[n, h], discharge_cap) - solution.operations.Mhydro[t, n, h])
+    for n in range(solution.static.N_nodes):
+        prev_hyd = solution.operations.Soc0_hyd[n, 0] if t == 0 else solution.operations.Soc_hyd[t - 1, n, 0]
+        discharge_cap_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, 0]) / res
+        surplus = max(0.0, min(solution.assets.C_hyd_P[n, 0], discharge_cap_hyd) - solution.operations.P_hyd[t, n, 0])
 
-        # B2 (s=3) and B4 (s=2)
-        for s in range(solution.static.nstor - 1, 1, -1):
-            prev_soc = solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
-            discharge_cap = prev_soc * solution.static.storage_discha_eff[s] / res
+        for s in range(solution.static.N_stor - 1, 1, -1):
+            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+            discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
             surplus += max(
-                0.0, min(solution.assets.CstorageP[n, s], discharge_cap) - solution.operations.Mdischarge[t, n, s]
+                0.0, min(solution.assets.C_stor_P[n, s], discharge_cap_sto) - solution.operations.P_discharge[t, n, s]
             )
 
         Msurplust[n] = surplus
@@ -312,108 +313,109 @@ def GetShortDurSurplust(solution, t, Msurplust):
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def CommitTrickle(solution, t):
-    """Safely updates ledger without erasing trickle allocations and discharges pre-charged storage into deficits."""
+    """
+    Forward ledger update during `UpdateDynamics` (after a reverse pre-charging pass):
+    preserves reverse-pass charge/discharge/peak adjustments and discharges newly pre-charged
+    storage energy into any remaining nodal deficits (`unbal > TOLERANCE`).
+    """
     has_deficit = False
     has_curtail = False
-    for n in range(solution.static.nodes):
-        unbal = solution.operations.Munbalanced[t, n]
+    for n in range(solution.static.N_nodes):
+        unbal = solution.operations.P_unbalanced[t, n]
 
-        for s in range(solution.static.nstor):
-            unbal += solution.operations.Mcharge[t, n, s] - solution.operations.Mdischarge[t, n, s]
-        for h in range(solution.static.nhyd):
-            unbal -= solution.operations.Mhydro[t, n, h]
-        for k in range(solution.static.npeak):
-            unbal -= solution.operations.Mpeak[t, n, k]
+        for s in range(solution.static.N_stor):
+            unbal += solution.operations.P_charge[t, n, s] - solution.operations.P_discharge[t, n, s]
+        for h in range(solution.static.N_hyd):
+            unbal -= solution.operations.P_hyd[t, n, h]
+        for k in range(solution.static.N_peak):
+            unbal -= solution.operations.P_peak[t, n, k]
 
         if unbal > TOLERANCE:
             unbal = _discharge_local_storage_tiers(solution, t, n, unbal)
 
         if unbal > TOLERANCE:
-            solution.operations.Mdeficit[t, n] = unbal
-            solution.operations.Mcurtail[t, n] = 0.0
+            solution.operations.P_deficit[t, n] = unbal
+            solution.operations.P_curtail[t, n] = 0.0
             has_deficit = True
         elif unbal < -TOLERANCE:
-            solution.operations.Mdeficit[t, n] = 0.0
-            solution.operations.Mcurtail[t, n] = -unbal
+            solution.operations.P_deficit[t, n] = 0.0
+            solution.operations.P_curtail[t, n] = -unbal
             has_curtail = True
         else:
-            solution.operations.Mdeficit[t, n] = 0.0
-            solution.operations.Mcurtail[t, n] = 0.0
+            solution.operations.P_deficit[t, n] = 0.0
+            solution.operations.P_curtail[t, n] = 0.0
 
-    solution.operations.has_deficit_t = has_deficit
-    solution.operations.has_curtail_t = has_curtail
+    solution.operations.W_has_deficit = has_deficit
+    solution.operations.W_has_curtail = has_curtail
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def UpdateSOCt(solution, t):
+    """Commits end-of-interval storage and hydro reservoir states of charge and overflow spillages at step `t`."""
     res = solution.static.resolution
-    for n in range(solution.static.nodes):
-        for h in range(solution.static.nhyd):
-            prev_soc = (
-                solution.operations.Mreservoir_init[n, h] if t == 0 else solution.operations.Mreservoir[t - 1, n, h]
+    for n in range(solution.static.N_nodes):
+        for h in range(solution.static.N_hyd):
+            prev_hyd = (
+                solution.operations.Soc0_hyd[n, h] if t == 0 else solution.operations.Soc_hyd[t - 1, n, h]
             )
-            inflow_e = solution.static.TShyd_inflow[t, n, h]
-            theoretical_soc = prev_soc + inflow_e - (solution.operations.Mhydro[t, n, h] * res)
-            solution.operations.Mhyd_spill[t, n, h] = max(0.0, theoretical_soc - solution.assets.ChydE[n, h])
-            solution.operations.Mreservoir[t, n, h] = min(solution.assets.ChydE[n, h], theoretical_soc)
+            theoretical_soc = prev_hyd + solution.static.Infl_hyd[t, n, h] - (solution.operations.P_hyd[t, n, h] * res)
+            solution.operations.Spill_hyd[t, n, h] = max(0.0, theoretical_soc - solution.assets.C_hyd_E[n, h])
+            solution.operations.Soc_hyd[t, n, h] = min(solution.assets.C_hyd_E[n, h], theoretical_soc)
 
-        for s in range(solution.static.nstor):
-            prev_soc = solution.operations.Mstorage_init[n, s] if t == 0 else solution.operations.Mstorage[t - 1, n, s]
+        for s in range(solution.static.N_stor):
+            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
             net_charge = res * (
-                solution.operations.Mcharge[t, n, s] * solution.static.storage_charge_eff[s]
-                - solution.operations.Mdischarge[t, n, s] / solution.static.storage_discha_eff[s]
+                solution.operations.P_charge[t, n, s] * solution.static.Eff_stor_chg[s]
+                - solution.operations.P_discharge[t, n, s] / solution.static.Eff_stor_dis[s]
             )
             theoretical_soc = prev_soc + net_charge
             if s == 0:
-                theoretical_soc += solution.static.TSphes_inflow[t, n]
-                solution.operations.Mphes_spill[t, n] = max(0.0, theoretical_soc - solution.assets.CstorageE[n, 0])
+                theoretical_soc += solution.static.Infl_phes[t, n]
+                solution.operations.Spill_phes[t, n] = max(0.0, theoretical_soc - solution.assets.C_stor_E[n, 0])
 
-            solution.operations.Mstorage[t, n, s] = min(solution.assets.CstorageE[n, s], theoretical_soc)
+            solution.operations.Soc_stor[t, n, s] = min(solution.assets.C_stor_E[n, s], theoretical_soc)
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def ResetAnnualBudgets(solution):
-    solution.operations.remaining_peak_budget[:, :] = solution.static.Bpeak
+    solution.operations.W_rem_peak_budget[:, :] = solution.static.B_peak
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def GetPeakHeadroom(solution, t, n, k):
-    """Available headroom for tech k at (t, n): power-capped always,
-    additionally budget-capped for biomass/biogas (gas has no annual limit)."""
-    power_headroom = solution.assets.Cpeak[n, k] - solution.operations.Mpeak[t, n, k]
+    """Available power headroom (GW) for flexible tier `k` at `(t, n)`, capped by annual fuel budget for `k in {0, 1}`."""
+    power_headroom = solution.assets.C_peak[n, k] - solution.operations.P_peak[t, n, k]
     if k == 2:
         return max(0.0, power_headroom)
 
     year = solution.static.year_of_interval[t]
-    budget_headroom = solution.operations.remaining_peak_budget[year, k] / solution.static.resolution
+    budget_headroom = solution.operations.W_rem_peak_budget[year, k] / solution.static.resolution
     return max(0.0, min(power_headroom, budget_headroom))
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def DispatchPeak(solution, t, n, k, amount):
-    """Commits a dispatch amount to tech k, depleting the shared annual
-    budget if applicable. amount must already respect GetPeakHeadroom."""
-    solution.operations.Mpeak[t, n, k] += amount
+    """Commits `amount` (GW) to flexible generator `k` and depletes the shared annual fuel budget (GWh) if `k != 2`."""
+    solution.operations.P_peak[t, n, k] += amount
     if k != 2:
         year = solution.static.year_of_interval[t]
-        solution.operations.remaining_peak_budget[year, k] -= amount * solution.static.resolution
+        solution.operations.W_rem_peak_budget[year, k] -= amount * solution.static.resolution
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def GetTotalPeakHeadroomBound(solution):
-    """Sound upper bound on total deliverable peak energy across the whole
-    horizon, used as the cheap feasibility pre-check before ReversePassPeak."""
-    intervals = solution.static.intervals
+    """Sound upper bound on total remaining deliverable peak energy (GWh) across the horizon."""
+    intervals = solution.static.N_intervals
     res = solution.static.resolution
 
-    gas_headroom = (solution.assets.Cpeak[:, 2].sum() * intervals - solution.operations.Mpeak[:, :, 2].sum()) * res
+    gas_headroom = (solution.assets.C_peak[:, 2].sum() * intervals - solution.operations.P_peak[:, :, 2].sum()) * res
 
-    biomass_power = (solution.assets.Cpeak[:, 0].sum() * intervals - solution.operations.Mpeak[:, :, 0].sum()) * res
-    biomass_budget = solution.operations.remaining_peak_budget[:, 0].sum()
+    biomass_power = (solution.assets.C_peak[:, 0].sum() * intervals - solution.operations.P_peak[:, :, 0].sum()) * res
+    biomass_budget = solution.operations.W_rem_peak_budget[:, 0].sum()
     biomass_headroom = min(biomass_power, biomass_budget)
 
-    biogas_power = (solution.assets.Cpeak[:, 1].sum() * intervals - solution.operations.Mpeak[:, :, 1].sum()) * res
-    biogas_budget = solution.operations.remaining_peak_budget[:, 1].sum()
+    biogas_power = (solution.assets.C_peak[:, 1].sum() * intervals - solution.operations.P_peak[:, :, 1].sum()) * res
+    biogas_budget = solution.operations.W_rem_peak_budget[:, 1].sum()
     biogas_headroom = min(biogas_power, biogas_budget)
 
     return max(0.0, gas_headroom) + max(0.0, biomass_headroom) + max(0.0, biogas_headroom)

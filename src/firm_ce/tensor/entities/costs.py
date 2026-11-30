@@ -1,4 +1,12 @@
 # type: ignore
+"""
+Nodal and transmission cost coefficient container (`CostTensor`).
+
+Naming Conventions in `CostTensor`:
+- `F_<stem>[_<P|E>]` : Annualised fixed cost coefficients (capital annuity + FOM) per GW (`_P` or generators/lines) or per GWh (`_E`).
+- `V_<stem>`         : Variable cost coefficients (VOM + fuel) per GWh of generation/discharge/flow.
+"""
+
 import numpy as np
 
 from firm_ce.common.constants import JIT_ENABLED
@@ -17,41 +25,41 @@ from firm_ce.system.costs_common import (
 if JIT_ENABLED:
     cost_spec = [
         # -- Fixed Costs --
-        # (nodes,)
-        ("Fpfix", nbfloat[:]),
-        ("Fpsat", nbfloat[:]),
-        ("Foffw", nbfloat[:]),
-        ("Fonsw", nbfloat[:]),
-        ("Fbiog", nbfloat[:]),
-        ("Fbiom", nbfloat[:]),
-        ("Fgas", nbfloat[:]),
-        ("Fnuke", nbfloat[:]),
-        ("Fnlte", nbfloat[:]),
-        ("Faa_phP", nbfloat[:]),
-        ("Faa_phE", nbfloat[:]),
-        ("Fe_phP", nbfloat[:]),
-        ("Fe_phE", nbfloat[:]),
+        # (N_nodes,)
+        ("F_pfix", nbfloat[:]),
+        ("F_psat", nbfloat[:]),
+        ("F_offw", nbfloat[:]),
+        ("F_onsw", nbfloat[:]),
+        ("F_biog", nbfloat[:]),
+        ("F_biom", nbfloat[:]),
+        ("F_ocgt", nbfloat[:]),
+        ("F_nuke", nbfloat[:]),
+        ("F_nlte", nbfloat[:]),
+        ("F_aa_phes_P", nbfloat[:]),
+        ("F_aa_phes_E", nbfloat[:]),
+        ("F_e_phes_P", nbfloat[:]),
+        ("F_e_phes_E", nbfloat[:]),
         ("E_aa_max", nbfloat[:]),
-        ("Fb4P", nbfloat[:]),
-        ("Fb2P", nbfloat[:]),
-        # (nhvi,)
-        ("Flines", nbfloat[:]),
+        ("F_b4_P", nbfloat[:]),
+        ("F_b2_P", nbfloat[:]),
+        # (N_hvi,)
+        ("F_lines", nbfloat[:]),
         # -- Variable Costs --
-        # (nodes,)
-        ("Vpfix", nbfloat[:]),
-        ("Vpsat", nbfloat[:]),
-        ("Voffw", nbfloat[:]),
-        ("Vonsw", nbfloat[:]),
-        ("Vbiog", nbfloat[:]),
-        ("Vbiom", nbfloat[:]),
-        ("Vgas", nbfloat[:]),
-        ("Vnuke", nbfloat[:]),
-        ("Vnlte", nbfloat[:]),
-        ("Vph", nbfloat[:]),
-        ("Vb4", nbfloat[:]),
-        ("Vb2", nbfloat[:]),
-        # (nhvi,)
-        ("Vlines", nbfloat[:]),
+        # (N_nodes,)
+        ("V_pfix", nbfloat[:]),
+        ("V_psat", nbfloat[:]),
+        ("V_offw", nbfloat[:]),
+        ("V_onsw", nbfloat[:]),
+        ("V_biog", nbfloat[:]),
+        ("V_biom", nbfloat[:]),
+        ("V_ocgt", nbfloat[:]),
+        ("V_nuke", nbfloat[:]),
+        ("V_nlte", nbfloat[:]),
+        ("V_phes", nbfloat[:]),
+        ("V_b4", nbfloat[:]),
+        ("V_b2", nbfloat[:]),
+        # (N_hvi,)
+        ("V_lines", nbfloat[:]),
     ]
 else:
     cost_spec = []
@@ -69,38 +77,38 @@ class CostTensor:
         network: Network_InstanceType,
     ):
         # Initialize arrays based on static node dimensions
-        self.Fpfix = np.zeros(nodes, dtype=npfloat)
-        self.Fpsat = np.zeros(nodes, dtype=npfloat)
-        self.Foffw = np.zeros(nodes, dtype=npfloat)
-        self.Fonsw = np.zeros(nodes, dtype=npfloat)
-        self.Fbiog = np.zeros(nodes, dtype=npfloat)
-        self.Fbiom = np.zeros(nodes, dtype=npfloat)
-        self.Fgas = np.zeros(nodes, dtype=npfloat)
-        self.Fnuke = np.zeros(nodes, dtype=npfloat)
-        self.Fnlte = np.zeros(nodes, dtype=npfloat)
-        self.Faa_phP = np.zeros(nodes, dtype=npfloat)
-        self.Faa_phE = np.zeros(nodes, dtype=npfloat)
-        self.Fe_phP = np.zeros(nodes, dtype=npfloat)
-        self.Fe_phE = np.zeros(nodes, dtype=npfloat)
-        self.Fb4P = np.zeros(nodes, dtype=npfloat)
-        self.Fb2P = np.zeros(nodes, dtype=npfloat)
-        self.Flines = np.zeros(nhvi, dtype=npfloat)
+        self.F_pfix = np.zeros(nodes, dtype=npfloat)
+        self.F_psat = np.zeros(nodes, dtype=npfloat)
+        self.F_offw = np.zeros(nodes, dtype=npfloat)
+        self.F_onsw = np.zeros(nodes, dtype=npfloat)
+        self.F_biog = np.zeros(nodes, dtype=npfloat)
+        self.F_biom = np.zeros(nodes, dtype=npfloat)
+        self.F_ocgt = np.zeros(nodes, dtype=npfloat)
+        self.F_nuke = np.zeros(nodes, dtype=npfloat)
+        self.F_nlte = np.zeros(nodes, dtype=npfloat)
+        self.F_aa_phes_P = np.zeros(nodes, dtype=npfloat)
+        self.F_aa_phes_E = np.zeros(nodes, dtype=npfloat)
+        self.F_e_phes_P = np.zeros(nodes, dtype=npfloat)
+        self.F_e_phes_E = np.zeros(nodes, dtype=npfloat)
+        self.F_b4_P = np.zeros(nodes, dtype=npfloat)
+        self.F_b2_P = np.zeros(nodes, dtype=npfloat)
+        self.F_lines = np.zeros(nhvi, dtype=npfloat)
 
         self.E_aa_max = np.zeros(nodes, dtype=npfloat)
 
-        self.Vpfix = np.zeros(nodes, dtype=npfloat)
-        self.Vpsat = np.zeros(nodes, dtype=npfloat)
-        self.Voffw = np.zeros(nodes, dtype=npfloat)
-        self.Vonsw = np.zeros(nodes, dtype=npfloat)
-        self.Vbiog = np.zeros(nodes, dtype=npfloat)
-        self.Vbiom = np.zeros(nodes, dtype=npfloat)
-        self.Vgas = np.zeros(nodes, dtype=npfloat)
-        self.Vnuke = np.zeros(nodes, dtype=npfloat)
-        self.Vnlte = np.zeros(nodes, dtype=npfloat)
-        self.Vph = np.zeros(nodes, dtype=npfloat)
-        self.Vb4 = np.zeros(nodes, dtype=npfloat)
-        self.Vb2 = np.zeros(nodes, dtype=npfloat)
-        self.Vlines = np.zeros(nhvi, dtype=npfloat)
+        self.V_pfix = np.zeros(nodes, dtype=npfloat)
+        self.V_psat = np.zeros(nodes, dtype=npfloat)
+        self.V_offw = np.zeros(nodes, dtype=npfloat)
+        self.V_onsw = np.zeros(nodes, dtype=npfloat)
+        self.V_biog = np.zeros(nodes, dtype=npfloat)
+        self.V_biom = np.zeros(nodes, dtype=npfloat)
+        self.V_ocgt = np.zeros(nodes, dtype=npfloat)
+        self.V_nuke = np.zeros(nodes, dtype=npfloat)
+        self.V_nlte = np.zeros(nodes, dtype=npfloat)
+        self.V_phes = np.zeros(nodes, dtype=npfloat)
+        self.V_b4 = np.zeros(nodes, dtype=npfloat)
+        self.V_b2 = np.zeros(nodes, dtype=npfloat)
+        self.V_lines = np.zeros(nhvi, dtype=npfloat)
 
         for gen in fleet.generators.values():
             n = gen.node.order
@@ -110,32 +118,32 @@ class CostTensor:
             Vval = vom + fuel
 
             if gen.unit_type == "pv_fixed":
-                self.Fpfix[n] = Fval
-                self.Vpfix[n] = Vval
+                self.F_pfix[n] = Fval
+                self.V_pfix[n] = Vval
             elif gen.unit_type == "pv_track":
-                self.Fpsat[n] = Fval
-                self.Vpsat[n] = Vval
+                self.F_psat[n] = Fval
+                self.V_psat[n] = Vval
             elif gen.unit_type == "offw":
-                self.Foffw[n] = Fval
-                self.Voffw[n] = Vval
+                self.F_offw[n] = Fval
+                self.V_offw[n] = Vval
             elif gen.unit_type == "onsw":
-                self.Fonsw[n] = Fval
-                self.Vonsw[n] = Vval
+                self.F_onsw[n] = Fval
+                self.V_onsw[n] = Vval
             elif gen.unit_type == "biogas":
-                self.Fbiog[n] = Fval
-                self.Vbiog[n] = Vval
+                self.F_biog[n] = Fval
+                self.V_biog[n] = Vval
             elif gen.unit_type == "biomass":
-                self.Fbiom[n] = Fval
-                self.Vbiom[n] = Vval
+                self.F_biom[n] = Fval
+                self.V_biom[n] = Vval
             elif gen.unit_type == "nuclear":
-                self.Fnuke[n] = Fval
-                self.Vnuke[n] = Vval
+                self.F_nuke[n] = Fval
+                self.V_nuke[n] = Vval
             elif gen.unit_type == "nuclear_lte":
-                self.Fnlte[n] = Fval
-                self.Vnlte[n] = Vval
+                self.F_nlte[n] = Fval
+                self.V_nlte[n] = Vval
             elif gen.unit_type == "ocgt":
-                self.Fgas[n] = Fval
-                self.Vgas[n] = Vval
+                self.F_ocgt[n] = Fval
+                self.V_ocgt[n] = Vval
 
         for sto in fleet.storages.values():
             n = sto.node.order
@@ -146,20 +154,20 @@ class CostTensor:
             Vval = vom
 
             if sto.unit_type == "aa_phes":
-                self.Faa_phP[n] = FvalP
-                self.Faa_phE[n] = FvalE
+                self.F_aa_phes_P[n] = FvalP
+                self.F_aa_phes_E[n] = FvalE
                 self.E_aa_max[n] = sto.max_build_e
-                self.Vph[n] = Vval
+                self.V_phes[n] = Vval
             elif sto.unit_type == "e_phes":
-                self.Fe_phP[n] = FvalP
-                self.Fe_phE[n] = FvalE
-                self.Vph[n] = Vval
+                self.F_e_phes_P[n] = FvalP
+                self.F_e_phes_E[n] = FvalE
+                self.V_phes[n] = Vval
             elif sto.unit_type == "bess4h":
-                self.Fb4P[n] = FvalP
-                self.Vb4[n] = Vval
+                self.F_b4_P[n] = FvalP
+                self.V_b4[n] = Vval
             elif sto.unit_type == "bess2h":
-                self.Fb2P[n] = FvalP
-                self.Vb2[n] = Vval
+                self.F_b2_P[n] = FvalP
+                self.V_b2[n] = Vval
 
         for line in network.major_lines.values():
             n = line.order
@@ -168,8 +176,8 @@ class CostTensor:
             Fval = ann_build_p + fom
             Vval = vom
 
-            self.Flines[n] = Fval
-            self.Vlines[n] = Vval
+            self.F_lines[n] = Fval
+            self.V_lines[n] = Vval
 
 
 if JIT_ENABLED:

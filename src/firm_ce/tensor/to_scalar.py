@@ -45,25 +45,25 @@ def map_tensor_to_scalar(
         gen.capacity = npfloat(gen.initial_capacity) + npfloat(gen.new_build)
 
         if gen.unit_type == "pv_fixed":
-            agg_cap, agg_dispatch = assets.Cpfix[n], ops.Mpfix[:, n]
+            agg_cap, agg_dispatch = assets.C_pfix[n], ops.P_pfix[:, n]
         elif gen.unit_type == "pv_track":
-            agg_cap, agg_dispatch = assets.Cpsat[n], ops.Mpsat[:, n]
+            agg_cap, agg_dispatch = assets.C_psat[n], ops.P_psat[:, n]
         elif gen.unit_type == "offw":
-            agg_cap, agg_dispatch = assets.Coffw[n], ops.Moffw[:, n]
+            agg_cap, agg_dispatch = assets.C_offw[n], ops.P_offw[:, n]
         elif gen.unit_type == "onsw":
-            agg_cap, agg_dispatch = assets.Consw[n], ops.Monsw[:, n]
+            agg_cap, agg_dispatch = assets.C_onsw[n], ops.P_onsw[:, n]
         elif gen.unit_type == "biomass":
-            agg_cap, agg_dispatch = assets.Cpeak[n, 0], ops.Mpeak[:, n, 0]
+            agg_cap, agg_dispatch = assets.C_peak[n, 0], ops.P_peak[:, n, 0]
         elif gen.unit_type == "biogas":
-            agg_cap, agg_dispatch = assets.Cpeak[n, 1], ops.Mpeak[:, n, 1]
+            agg_cap, agg_dispatch = assets.C_peak[n, 1], ops.P_peak[:, n, 1]
         elif gen.unit_type == "ocgt":
-            agg_cap, agg_dispatch = assets.Cpeak[n, 2], ops.Mpeak[:, n, 2]
+            agg_cap, agg_dispatch = assets.C_peak[n, 2], ops.P_peak[:, n, 2]
         elif gen.unit_type == "nuclear":
-            agg_cap, agg_dispatch = assets.Cnuke[n], ops.Mnuke[:, n]
+            agg_cap, agg_dispatch = assets.C_nuke[n], ops.P_nuke[:, n]
         elif gen.unit_type == "nuclear_lte":
-            agg_cap, agg_dispatch = assets.Cnuke[n], ops.Mnuke[:, n]
+            agg_cap, agg_dispatch = assets.C_nuke[n], ops.P_nuke[:, n]
         elif gen.unit_type == "ror":
-            agg_cap, agg_dispatch = solutionTensor.static.Eror[n], solutionTensor.static.Mror[:, n]
+            agg_cap, agg_dispatch = solutionTensor.static.Ex_ror[n], solutionTensor.static.P_ror[:, n]
         else:
             continue
 
@@ -93,7 +93,7 @@ def map_tensor_to_scalar(
         n = sto.node.order
 
         if sto.unit_type in ("aa_phes", "e_phes"):
-            p_aa, e_aa, p_e, e_e = apportion_new_phes(assets.CnphP[n], assets.CnphE[n], c.E_aa_max[n])
+            p_aa, e_aa, p_e, e_e = apportion_new_phes(assets.Cnew_phes_P[n], assets.Cnew_phes_E[n], c.E_aa_max[n])
             if sto.unit_type == "aa_phes":
                 sto.new_build_p = p_aa
                 sto.new_build_e = e_aa
@@ -110,29 +110,29 @@ def map_tensor_to_scalar(
         sto.energy_capacity = sto.initial_energy_capacity + sto.new_build_e
 
         if sto.unit_type == "olphes":
-            agg_cap_p, agg_cap_e = assets.CstorageP[n, 0], assets.CstorageE[n, 0]
-            agg_dispatch = ops.Mdischarge[:, n, 0] - ops.Mcharge[:, n, 0]
-            agg_soc = ops.Mstorage[:, n, 0]
+            agg_cap_p, agg_cap_e = assets.C_stor_P[n, 0], assets.C_stor_E[n, 0]
+            agg_dispatch = ops.P_discharge[:, n, 0] - ops.P_charge[:, n, 0]
+            agg_soc = ops.Soc_stor[:, n, 0]
         elif sto.unit_type in ("clphes", "aa_phes", "e_phes"):
-            agg_cap_p, agg_cap_e = assets.CstorageP[n, 1], assets.CstorageE[n, 1]
-            agg_dispatch = ops.Mdischarge[:, n, 1] - ops.Mcharge[:, n, 1]
-            agg_soc = ops.Mstorage[:, n, 1]
+            agg_cap_p, agg_cap_e = assets.C_stor_P[n, 1], assets.C_stor_E[n, 1]
+            agg_dispatch = ops.P_discharge[:, n, 1] - ops.P_charge[:, n, 1]
+            agg_soc = ops.Soc_stor[:, n, 1]
         elif sto.unit_type == "bess4h":
-            agg_cap_p, agg_cap_e = assets.CstorageP[n, 2], assets.CstorageE[n, 2]
-            agg_dispatch = ops.Mdischarge[:, n, 2] - ops.Mcharge[:, n, 2]
-            agg_soc = ops.Mstorage[:, n, 2]
+            agg_cap_p, agg_cap_e = assets.C_stor_P[n, 2], assets.C_stor_E[n, 2]
+            agg_dispatch = ops.P_discharge[:, n, 2] - ops.P_charge[:, n, 2]
+            agg_soc = ops.Soc_stor[:, n, 2]
         elif sto.unit_type == "bess2h":
-            agg_cap_p, agg_cap_e = assets.CstorageP[n, 3], assets.CstorageE[n, 3]
-            agg_dispatch = ops.Mdischarge[:, n, 3] - ops.Mcharge[:, n, 3]
-            agg_soc = ops.Mstorage[:, n, 3]
+            agg_cap_p, agg_cap_e = assets.C_stor_P[n, 3], assets.C_stor_E[n, 3]
+            agg_dispatch = ops.P_discharge[:, n, 3] - ops.P_charge[:, n, 3]
+            agg_soc = ops.Soc_stor[:, n, 3]
         elif sto.unit_type == "pond":
-            agg_cap_p, agg_cap_e = assets.ChydP[n, 0], assets.ChydE[n, 0]
-            agg_dispatch = ops.Mhydro[:, n, 0]
-            agg_soc = ops.Mreservoir[:, n, 0]
+            agg_cap_p, agg_cap_e = assets.C_hyd_P[n, 0], assets.C_hyd_E[n, 0]
+            agg_dispatch = ops.P_hyd[:, n, 0]
+            agg_soc = ops.Soc_hyd[:, n, 0]
         elif sto.unit_type == "hydro":
-            agg_cap_p, agg_cap_e = assets.ChydP[n, 1], assets.ChydE[n, 1]
-            agg_dispatch = ops.Mhydro[:, n, 1]
-            agg_soc = ops.Mreservoir[:, n, 1]
+            agg_cap_p, agg_cap_e = assets.C_hyd_P[n, 1], assets.C_hyd_E[n, 1]
+            agg_dispatch = ops.P_hyd[:, n, 1]
+            agg_soc = ops.Soc_hyd[:, n, 1]
         else:
             continue
 
@@ -159,7 +159,7 @@ def map_tensor_to_scalar(
 
         line.new_build = x_abs[x_idx] if x_idx != -1 else 0.0
         line.capacity = line.initial_capacity + line.new_build
-        line.flows = ops.Tnetflow[:, idx].copy()
+        line.flows = ops.P_netflow[:, idx].copy()
         line.lt_flows = np.sum(np.abs(line.flows)) * res
 
         ann_build, fom, vom = get_line_costs(line, res, years_float)
@@ -170,9 +170,9 @@ def map_tensor_to_scalar(
     # Update Nodes
     for node in solution.network.nodes.values():
         n = node.order
-        node.deficits = ops.Mdeficit[:, n].copy()
-        node.curtail = -ops.Mcurtail[:, n].copy()
-        node.imports_exports = ops.Mimport[:, n]
+        node.deficits = ops.P_deficit[:, n].copy()
+        node.curtail = -ops.P_curtail[:, n].copy()
+        node.imports_exports = ops.P_import[:, n]
 
     solution.evaluated = solutionTensor.evaluated
     solution.penalties = solutionTensor.penalties

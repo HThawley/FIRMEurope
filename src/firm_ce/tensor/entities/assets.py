@@ -1,4 +1,14 @@
 # type: ignore
+"""
+Candidate asset capacity container (`AssetTensor`).
+
+Naming Conventions in `AssetTensor`:
+- `C_<stem>[_<P|E>]`    : Total installed nodal or line capacity (existing `static.Ex_*` + candidate new build)
+                          in GW (`_P` or generators/lines) or GWh (`_E`).
+- `Cnew_<stem>[_<P|E>]` : Candidate new-build capacity where disambiguation from legacy capacity is required
+                          (`Cnew_phes_P`, `Cnew_phes_E`).
+"""
+
 import numpy as np
 
 from firm_ce.common.constants import JIT_ENABLED, FASTMATH, BOUNDSCHECK
@@ -8,21 +18,21 @@ from firm_ce.tensor.entities.static import StaticTensorType
 
 if JIT_ENABLED:
     asset_spec = [
-        # Capacities in GW/GWh
-        ("Cpfix", nbfloat[:]),
-        ("Cpsat", nbfloat[:]),
-        ("Coffw", nbfloat[:]),
-        ("Consw", nbfloat[:]),
-        ("Cpeak", nbfloat[:, :]),
-        ("Cnuke", nbfloat[:]),
-        ("Cnlte", nbfloat[:]),
-        ("CnphP", nbfloat[:]),
-        ("CnphE", nbfloat[:]),
-        ("CstorageP", nbfloat[:, :]),
-        ("CstorageE", nbfloat[:, :]),
-        ("ChydP", nbfloat[:, :]),
-        ("ChydE", nbfloat[:, :]),
-        ("Clines", nbfloat[:]),
+        # Capacities in GW / GWh
+        ("C_pfix", nbfloat[:]),
+        ("C_psat", nbfloat[:]),
+        ("C_offw", nbfloat[:]),
+        ("C_onsw", nbfloat[:]),
+        ("C_peak", nbfloat[:, :]),
+        ("C_nuke", nbfloat[:]),
+        ("C_nlte", nbfloat[:]),
+        ("Cnew_phes_P", nbfloat[:]),
+        ("Cnew_phes_E", nbfloat[:]),
+        ("C_stor_P", nbfloat[:, :]),
+        ("C_stor_E", nbfloat[:, :]),
+        ("C_hyd_P", nbfloat[:, :]),
+        ("C_hyd_E", nbfloat[:, :]),
+        ("C_lines", nbfloat[:]),
     ]
 else:
     asset_spec = []
@@ -38,104 +48,102 @@ def reset_assets(
     Reinitialises a pre-allocated AssetTensor in-place for a new decision vector `x`.
     Zero heap allocations.
     """
-    nodes = static.nodes
-
-    assets.Cpfix.fill(npfloat(0.0))
-    assets.Cpsat.fill(npfloat(0.0))
-    assets.Coffw.fill(npfloat(0.0))
-    assets.Consw.fill(npfloat(0.0))
-    assets.Cpeak.fill(npfloat(0.0))
-    assets.Cnuke[:] = static.Enuke
-    assets.Cnlte.fill(npfloat(0.0))
-    assets.ChydP[:, :] = static.EhydP
-    assets.ChydE[:, :] = static.EhydE
-    assets.CnphP.fill(npfloat(0.0))
-    assets.CnphE.fill(npfloat(0.0))
-    assets.CstorageP[:, :] = static.EstorageP
-    assets.CstorageE[:, :] = static.EstorageE
-    assets.Clines[:] = static.Elines
+    assets.C_pfix.fill(npfloat(0.0))
+    assets.C_psat.fill(npfloat(0.0))
+    assets.C_offw.fill(npfloat(0.0))
+    assets.C_onsw.fill(npfloat(0.0))
+    assets.C_peak.fill(npfloat(0.0))
+    assets.C_nuke[:] = static.Ex_nuke
+    assets.C_nlte.fill(npfloat(0.0))
+    assets.C_hyd_P[:, :] = static.Ex_hyd_P
+    assets.C_hyd_E[:, :] = static.Ex_hyd_E
+    assets.Cnew_phes_P.fill(npfloat(0.0))
+    assets.Cnew_phes_E.fill(npfloat(0.0))
+    assets.C_stor_P[:, :] = static.Ex_stor_P
+    assets.C_stor_E[:, :] = static.Ex_stor_E
+    assets.C_lines[:] = static.Ex_lines
 
     rel = static.relative_param
     scaler = static.abs_rel_scaler
 
-    for i in range(static.pfix_len):
-        x_idx = static.pfix_offset + i
-        node_idx = static.pfix_nodes[i]
-        assets.Cpfix[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+    for i in range(static.X_pfix_len):
+        x_idx = static.X_pfix_offset + i
+        node_idx = static.X_pfix_nodes[i]
+        assets.C_pfix[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
-    for i in range(static.psat_len):
-        x_idx = static.psat_offset + i
-        node_idx = static.psat_nodes[i]
-        assets.Cpsat[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+    for i in range(static.X_psat_len):
+        x_idx = static.X_psat_offset + i
+        node_idx = static.X_psat_nodes[i]
+        assets.C_psat[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
-    for i in range(static.offw_len):
-        x_idx = static.offw_offset + i
-        node_idx = static.offw_nodes[i]
-        assets.Coffw[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+    for i in range(static.X_offw_len):
+        x_idx = static.X_offw_offset + i
+        node_idx = static.X_offw_nodes[i]
+        assets.C_offw[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
-    for i in range(static.onsw_len):
-        x_idx = static.onsw_offset + i
-        node_idx = static.onsw_nodes[i]
-        assets.Consw[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+    for i in range(static.X_onsw_len):
+        x_idx = static.X_onsw_offset + i
+        node_idx = static.X_onsw_nodes[i]
+        assets.C_onsw[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
-    for i in range(static.biog_len):
-        x_idx = static.biog_offset + i
-        node_idx = static.biog_nodes[i]
-        assets.Cpeak[node_idx, 1] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+    for i in range(static.X_biog_len):
+        x_idx = static.X_biog_offset + i
+        node_idx = static.X_biog_nodes[i]
+        assets.C_peak[node_idx, 1] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
-    for i in range(static.biom_len):
-        x_idx = static.biom_offset + i
-        node_idx = static.biom_nodes[i]
-        assets.Cpeak[node_idx, 0] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+    for i in range(static.X_biom_len):
+        x_idx = static.X_biom_offset + i
+        node_idx = static.X_biom_nodes[i]
+        assets.C_peak[node_idx, 0] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
-    for i in range(static.ocgt_len):
-        x_idx = static.ocgt_offset + i
-        node_idx = static.ocgt_nodes[i]
-        assets.Cpeak[node_idx, 2] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+    for i in range(static.X_ocgt_len):
+        x_idx = static.X_ocgt_offset + i
+        node_idx = static.X_ocgt_nodes[i]
+        assets.C_peak[node_idx, 2] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
-    for i in range(static.nuke_len):
-        x_idx = static.nuke_offset + i
-        node_idx = static.nuke_nodes[i]
-        assets.Cnuke[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+    for i in range(static.X_nuke_len):
+        x_idx = static.X_nuke_offset + i
+        node_idx = static.X_nuke_nodes[i]
+        assets.C_nuke[node_idx] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
-    for i in range(static.nlte_len):
-        x_idx = static.nlte_offset + i
-        node_idx = static.nlte_nodes[i]
+    for i in range(static.X_nlte_len):
+        x_idx = static.X_nlte_offset + i
+        node_idx = static.X_nlte_nodes[i]
         _cap = x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
-        assets.Cnuke[node_idx] += _cap
-        assets.Cnlte[node_idx] += _cap
+        assets.C_nuke[node_idx] += _cap
+        assets.C_nlte[node_idx] += _cap
 
-    for i in range(static.php_len):
-        x_idx = static.php_offset + i
-        node_idx = static.php_nodes[i]
+    for i in range(static.X_phes_P_len):
+        x_idx = static.X_phes_P_offset + i
+        node_idx = static.X_phes_P_nodes[i]
         _cap = x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
-        assets.CnphP[node_idx] = _cap
-        assets.CstorageP[node_idx, 1] += _cap
+        assets.Cnew_phes_P[node_idx] = _cap
+        assets.C_stor_P[node_idx, 1] += _cap
 
-    for i in range(static.b4p_len):
-        x_idx = static.b4p_offset + i
-        node_idx = static.b4p_nodes[i]
+    for i in range(static.X_b4_P_len):
+        x_idx = static.X_b4_P_offset + i
+        node_idx = static.X_b4_P_nodes[i]
         _cap = x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
-        assets.CstorageP[node_idx, 2] += _cap
-        assets.CstorageE[node_idx, 2] += 4.0 * _cap
+        assets.C_stor_P[node_idx, 2] += _cap
+        assets.C_stor_E[node_idx, 2] += 4.0 * _cap
 
-    for i in range(static.b2p_len):
-        x_idx = static.b2p_offset + i
-        node_idx = static.b2p_nodes[i]
+    for i in range(static.X_b2_P_len):
+        x_idx = static.X_b2_P_offset + i
+        node_idx = static.X_b2_P_nodes[i]
         _cap = x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
-        assets.CstorageP[node_idx, 3] += _cap
-        assets.CstorageE[node_idx, 3] += 2.0 * _cap
+        assets.C_stor_P[node_idx, 3] += _cap
+        assets.C_stor_E[node_idx, 3] += 2.0 * _cap
 
-    for i in range(static.phe_len):
-        x_idx = static.phe_offset + i
-        node_idx = static.phe_nodes[i]
+    for i in range(static.X_phes_E_len):
+        x_idx = static.X_phes_E_offset + i
+        node_idx = static.X_phes_E_nodes[i]
         _cap = x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
-        assets.CnphE[node_idx] += _cap
-        assets.CstorageE[node_idx, 1] += _cap
+        assets.Cnew_phes_E[node_idx] += _cap
+        assets.C_stor_E[node_idx, 1] += _cap
 
-    for i in range(static.nhvi):
-        x_idx = static.lines_offset + i
-        assets.Clines[i] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+    for i in range(static.N_hvi):
+        x_idx = static.X_lines_offset + i
+        assets.C_lines[i] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
 
 @jitclass(asset_spec)
@@ -145,22 +153,22 @@ class AssetTensor:
         x: np.ndarray[npfloat],
         static: StaticTensorType,
     ):
-        nodes = static.nodes
+        nodes = static.N_nodes
 
-        self.Cpfix = np.empty(nodes, dtype=npfloat)
-        self.Cpsat = np.empty(nodes, dtype=npfloat)
-        self.Coffw = np.empty(nodes, dtype=npfloat)
-        self.Consw = np.empty(nodes, dtype=npfloat)
-        self.Cpeak = np.empty((nodes, static.npeak), dtype=npfloat)
-        self.Cnuke = np.empty(nodes, dtype=npfloat)
-        self.Cnlte = np.empty(nodes, dtype=npfloat)
-        self.ChydP = np.empty((nodes, static.nhyd), dtype=npfloat)
-        self.ChydE = np.empty((nodes, static.nhyd), dtype=npfloat)
-        self.CnphP = np.empty(nodes, dtype=npfloat)
-        self.CnphE = np.empty(nodes, dtype=npfloat)
-        self.CstorageP = np.empty((nodes, static.nstor), dtype=npfloat)
-        self.CstorageE = np.empty((nodes, static.nstor), dtype=npfloat)
-        self.Clines = np.empty(static.nhvi, dtype=npfloat)
+        self.C_pfix = np.empty(nodes, dtype=npfloat)
+        self.C_psat = np.empty(nodes, dtype=npfloat)
+        self.C_offw = np.empty(nodes, dtype=npfloat)
+        self.C_onsw = np.empty(nodes, dtype=npfloat)
+        self.C_peak = np.empty((nodes, static.N_peak), dtype=npfloat)
+        self.C_nuke = np.empty(nodes, dtype=npfloat)
+        self.C_nlte = np.empty(nodes, dtype=npfloat)
+        self.C_hyd_P = np.empty((nodes, static.N_hyd), dtype=npfloat)
+        self.C_hyd_E = np.empty((nodes, static.N_hyd), dtype=npfloat)
+        self.Cnew_phes_P = np.empty(nodes, dtype=npfloat)
+        self.Cnew_phes_E = np.empty(nodes, dtype=npfloat)
+        self.C_stor_P = np.empty((nodes, static.N_stor), dtype=npfloat)
+        self.C_stor_E = np.empty((nodes, static.N_stor), dtype=npfloat)
+        self.C_lines = np.empty(static.N_hvi, dtype=npfloat)
 
         reset_assets(self, x, static)
 

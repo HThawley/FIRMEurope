@@ -31,8 +31,8 @@ def test_generate_tensor_network_csr():
 def test_interconnection_no_op_when_zero_surplus_or_zero_fill(make_solution):
     """Verifies early exit when either total surplus or total fill requirement is zero."""
     sol = make_solution(intervals=1, nodes=2, lines=[(0, 1, 0.9, 5.0)])
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
 
     # Case 1: Zero surplus
     fill = np.array([0.0, 5.0], dtype=npfloat)
@@ -56,8 +56,8 @@ def test_interconnection_single_line_loss_and_bottleneck(make_solution):
 
     fill = np.array([0.0, 10.0], dtype=npfloat)
     surplus = np.array([8.0, 0.0], dtype=npfloat)
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
 
     Interconnection(sol, fill, surplus, netflow, imp)
 
@@ -70,14 +70,14 @@ def test_interconnection_single_line_loss_and_bottleneck(make_solution):
 
 
 def test_interconnection_reverse_direction_line_traversal(make_solution):
-    """Verifies reverse traversal (node_end -> node_start) records negative netflow and respects cap_rev."""
+    """Verifies reverse traversal (node_end -> node_start) records negative netflow and respects W_cap_rev."""
     # Line 0 defined as 0 -> 1 (eff = 0.8, cap = 4.0), but surplus is at Node 1 and deficit at Node 0
     sol = make_solution(intervals=1, nodes=2, lines=[(0, 1, 0.8, 4.0)])
 
     fill = np.array([5.0, 0.0], dtype=npfloat)
     surplus = np.array([0.0, 10.0], dtype=npfloat)
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
 
     Interconnection(sol, fill, surplus, netflow, imp)
 
@@ -110,8 +110,8 @@ def test_interconnection_multi_hop_max_efficiency_path(make_solution):
     # Node 2 needs 6.04 GW: 3.24 GW from 2-hop path (4.0 sent) + 2.80 GW from direct L0 (4.0 sent)
     fill = np.array([0.0, 0.0, 6.04], dtype=npfloat)
     surplus = np.array([20.0, 0.0, 0.0], dtype=npfloat)
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
 
     Interconnection(sol, fill, surplus, netflow, imp)
 
@@ -143,8 +143,8 @@ def test_interconnection_parallel_lines_between_same_nodes(make_solution):
     # Node 1 needs 4.3 GW: L1 sends full 3.0 GW (delivers 2.7 GW), L0 sends 2.0 GW (delivers 1.6 GW)
     fill = np.array([0.0, 4.3], dtype=npfloat)
     surplus = np.array([10.0, 0.0], dtype=npfloat)
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
 
     Interconnection(sol, fill, surplus, netflow, imp)
 
@@ -167,8 +167,8 @@ def test_interconnection_counterflow_loss_recovery_and_overshoot(make_solution):
     """
     sol = make_solution(intervals=1, nodes=2, lines=[(0, 1, 0.8, 10.0)])
 
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
     netflow[0] = -5.0
     imp[0] = 4.0
     imp[1] = -5.0
@@ -199,8 +199,8 @@ def test_interconnection_largest_deficit_first_priority(make_solution):
     # Node 2 has larger deficit (8.0) than Node 1 (3.0); Node 0 only has 5.0 surplus
     fill = np.array([0.0, 3.0, 8.0], dtype=npfloat)
     surplus = np.array([5.0, 0.0, 0.0], dtype=npfloat)
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
 
     Interconnection(sol, fill, surplus, netflow, imp)
 
@@ -227,8 +227,8 @@ def test_interconnection_disconnected_component_does_not_abort_reachable_deficit
 
     fill = np.array([0.0, 3.6, 10.0], dtype=npfloat)
     surplus = np.array([5.0, 0.0, 0.0], dtype=npfloat)
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
 
     Interconnection(sol, fill, surplus, netflow, imp)
 
@@ -244,7 +244,7 @@ def test_interconnection_meshed_network_power_balance_conservation(make_solution
     Verifies exact physical conservation laws across a 4-node meshed network with multiple sources and sinks:
     1. Every node's import change equals (fill_satisfied - surplus_exported).
     2. System-wide net imports equal negative sum of line losses: sum(Importt) == -sum(|f_l| * (1 - eff_l)).
-    3. Every line's netflow magnitude respects |f_l| <= Clines[l].
+    3. Every line's netflow magnitude respects |f_l| <= C_lines[l].
     """
     lines = [
         (0, 1, 0.92, 3.0),
@@ -259,8 +259,8 @@ def test_interconnection_meshed_network_power_balance_conservation(make_solution
     surplus_orig = np.array([6.0, 4.0, 0.0, 0.0], dtype=npfloat)
     fill = fill_orig.copy()
     surplus = surplus_orig.copy()
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
 
     Interconnection(sol, fill, surplus, netflow, imp)
 
@@ -299,8 +299,8 @@ def test_interconnection_multi_source_tree_continuation_and_1hop_shortcut(make_s
     # N1 has 3.0 surplus (N3 needs remaining 1.62 -> N1 sends 1.62 / 0.81 = 2.0)
     fill = np.array([0.0, 0.0, 0.0, 3.33], dtype=npfloat)
     surplus = np.array([2.0, 3.0, 0.0, 0.0], dtype=npfloat)
-    netflow = sol.operations.Tnetflow[0]
-    imp = sol.operations.Mimport[0]
+    netflow = sol.operations.P_netflow[0]
+    imp = sol.operations.P_import[0]
 
     Interconnection(sol, fill, surplus, netflow, imp)
 
@@ -311,4 +311,3 @@ def test_interconnection_multi_source_tree_continuation_and_1hop_shortcut(make_s
     assert netflow[1] == pytest.approx(2.0, abs=1e-5)
     assert netflow[2] == pytest.approx(2.0 * 0.95 + 2.0 * 0.90, abs=1e-5)  # 3.70 GW on trunk L2
     assert imp[3] == pytest.approx(3.33, abs=1e-5)
-
