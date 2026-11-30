@@ -6,11 +6,11 @@ from firm_ce.common.typing import TypedDict, nbintp, npintp
 
 
 @njit(boundscheck=True)
-def GenerateTensorNetwork(network, Nodel_int):  # noqa: C901
+def GenerateTensorNetwork(network, nodel_int):  # noqa: C901
     networkdict = TypedDict.empty(nbintp, nbintp)
-    nodes = len(Nodel_int)
+    nodes = len(nodel_int)
     for k in range(nodes):
-        networkdict[Nodel_int[k]] = k
+        networkdict[nodel_int[k]] = k
 
     num_lines = network.shape[0]
     network_mask = np.zeros(num_lines, dtype=np.bool_)

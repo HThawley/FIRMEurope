@@ -31,6 +31,7 @@ All domain attributes in `StaticTensor`, `CostTensor`, `AssetTensor`, and `Opera
 - **`Infl_<stem>`** (`solution.static`): Exogenous natural inflow energy traces in GWh/interval (`Infl_phes`, `Infl_hyd`).
 - **`Eff_<stem>[_<chg|dis>]`** (`solution.static`): Efficiency vectors (`Eff_stor_chg`, `Eff_stor_dis`, `Eff_lines`).
 - **`B_<stem>`** (`solution.static`): Annual flexible fuel budgets `B_peak (N_years, N_peak - 1)` in GWh/year.
+- **`R_<stem>_mask`** (`solution.static`): Nodal technology presence masks (`R_nuke_mask`, `R_nlte_mask`).
 - **`X_<stem>_<offset|nodes|len>`** (`solution.static`): Decision-vector (`x`) slice descriptors mapping candidate builds to nodal indices.
 - **`P_<stem>`** (`solution.static` & `solution.operations`): Nodal and transmission power time-series matrices in GW (`P_load`, `P_ror`, `P_netload_ror`, `P_netload`, `P_unbalanced`, `P_deficit`, `P_curtail`, `P_import`, `P_netflow`, `P_charge`, `P_discharge`, `P_hyd`, `P_peak`, `P_pfix`, `P_psat`, `P_offw`, `P_onsw`, `P_nuke`).
 - **`Soc_<stem>`** (`solution.operations`): End-of-interval stored energy (state of charge) time-series matrices in GWh (`Soc_stor`, `Soc_hyd`).

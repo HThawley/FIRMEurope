@@ -11,6 +11,7 @@ Naming & Axis Conventions in `StaticTensor`:
 - `Infl_<stem>`           : Exogenous natural energy inflow traces in GWh/interval (`Infl_phes`, `Infl_hyd`).
 - `B_<stem>`              : Annual flexible fuel budgets `B_peak (N_years, N_peak - 1)` in GWh/year.
 - `Ex_<stem>[_<P|E>]`     : Existing (initial) capacities in GW (`_P` or generators/lines) or GWh (`_E`).
+- `R_<stem>_mask`         : Nodal presence masks (`R_nuke_mask`, `R_nlte_mask`).
 - `P_<stem>`              : Exogenous nodal power traces in GW (`P_load`, `P_ror`, `P_netload_ror`).
 - `X_<stem>_<offset|nodes|len>`: Decision-vector (`x`) slice descriptors mapping candidate builds to nodal indices.
 
@@ -101,9 +102,9 @@ if JIT_ENABLED:
         ("N_hyd", nbintp),
         ("N_peak", nbintp),
         # (N_nodes,)
-        ("Nodel_int", nbintp[:]),
-        ("Rnuke_mask", boolean[:]),
-        ("Rnlte_mask", boolean[:]),
+        ("nodel_int", nbintp[:]),
+        ("R_nuke_mask", boolean[:]),
+        ("R_nlte_mask", boolean[:]),
         ("internal_loss", nbfloat[:]),
         # (N_hvi,)
         ("network_mask", boolean[:]),
@@ -197,13 +198,13 @@ class StaticTensor:
                 self.legacy_costs += sto.initial_energy_capacity * 1e6 * sto.cost.capex_e / sto.cost.annuity_factor
                 self.legacy_costs += sto.initial_power_capacity * 1e6 * sto.cost.fom
 
-        self.Nodel_int = np.arange(self.N_nodes, dtype=npintp)
+        self.nodel_int = np.arange(self.N_nodes, dtype=npintp)
         self.P_load = np.zeros((self.N_intervals, self.N_nodes), npfloat)
         self.internal_loss = np.zeros(self.N_nodes, dtype=npfloat)
         for node in network.nodes.values():
             self.P_load[:, node.order] += node.data
             self.internal_loss[node.order] = node.internal_loss
-            if node.order not in self.Nodel_int:
+            if node.order not in self.nodel_int:
                 raise Exception
 
         empty_nodes = np.empty(0, dtype=npintp)
@@ -330,8 +331,8 @@ class StaticTensor:
         self.Ex_hyd_P = np.zeros((self.N_nodes, self.N_hyd), npfloat)
         self.Ex_hyd_E = np.zeros((self.N_nodes, self.N_hyd), npfloat)
 
-        self.Rnuke_mask = np.zeros(self.N_nodes, np.bool_)
-        self.Rnlte_mask = np.zeros(self.N_nodes, np.bool_)
+        self.R_nuke_mask = np.zeros(self.N_nodes, np.bool_)
+        self.R_nlte_mask = np.zeros(self.N_nodes, np.bool_)
 
         self.P_ror = np.zeros((self.N_intervals, self.N_nodes), npfloat)
         self.Cf_pfix = np.zeros((self.N_intervals, self.N_nodes), npfloat)
@@ -362,12 +363,12 @@ class StaticTensor:
                 self.Ex_ror[n] += gen.initial_capacity
                 self.P_ror[:, n] += gen.initial_capacity * gen.data
             elif gen.unit_type == "nuclear":
-                self.Rnuke_mask[n] = True
+                self.R_nuke_mask[n] = True
                 self.Ex_nuke[n] += gen.initial_capacity
                 self.Cf_nuke[:, n] += gen.data
                 counts[4, n] += 1
             elif gen.unit_type == "nuclear_LTE":
-                self.Rnlte_mask[n] = True
+                self.R_nlte_mask[n] = True
                 self.Cf_nlte[:, n] += gen.data
                 counts[5, n] += 1
 
@@ -418,7 +419,7 @@ class StaticTensor:
             self.neigh_neighbors,
             self.neigh_lines,
             self.neigh_offsets,
-        ) = GenerateTensorNetwork(basic_network, self.Nodel_int)
+        ) = GenerateTensorNetwork(basic_network, self.nodel_int)
 
         self.costs = CostTensor(
             self.resolution,

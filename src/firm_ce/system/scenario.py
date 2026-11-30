@@ -165,7 +165,7 @@ class Scenario:
 
     def encode_nodes(self) -> None:
         self.Nodel = [node.name for node in self.network.nodes.values()]
-        self.Nodel_int = np.arange(len(self.Nodel), dtype=npintp)
+        self.nodel_int = np.arange(len(self.Nodel), dtype=npintp)
 
     def construct_tensors(self) -> None:
         if not self.data_status:
