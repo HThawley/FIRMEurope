@@ -97,7 +97,6 @@ def GetNaiveCurtailDeficit(solution, t):
 def _charge_local_node(solution, t, n, unbal):
     """Charges local storage from shortest to longest duration (`s = 3 -> 0`) when `unbal < 0`."""
     res = solution.static.resolution
-    tol = npfloat(TOLERANCE)
     zero = npfloat(0.0)
     for s in range(solution.static.N_stor - 1, -1, -1):
         prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
@@ -110,7 +109,7 @@ def _charge_local_node(solution, t, n, unbal):
             charge_amt = p_cap
         if charge_cap < charge_amt:
             charge_amt = charge_cap
-        if charge_amt < zero or solution.operations.P_discharge[t, n, s] > tol:
+        if charge_amt < zero or solution.operations.P_discharge[t, n, s] > TOLERANCE:
             charge_amt = zero
         solution.operations.P_charge[t, n, s] = charge_amt
         unbal += charge_amt
@@ -277,7 +276,6 @@ def UpdateLocalDischarge(solution, t):
 def GetLongDurSurplust(solution, t, Msurplust):
     """Populates `Msurplust[n]` with remaining discharge headroom from seasonal hydro (`h=1`) and PHES (`s=1, 0`)."""
     res = solution.static.resolution
-    tol = npfloat(TOLERANCE)
     zero = npfloat(0.0)
     has_surplus = False
     for n in range(solution.static.N_nodes):
@@ -299,11 +297,11 @@ def GetLongDurSurplust(solution, t, Msurplust):
             if discharge_cap_sto < sto_cap:
                 sto_cap = discharge_cap_sto
             add_s = sto_cap - solution.operations.P_discharge[t, n, s]
-            if add_s > zero and solution.operations.P_charge[t, n, s] <= tol:
+            if add_s > zero and solution.operations.P_charge[t, n, s] <= TOLERANCE:
                 surplus += add_s
 
         Msurplust[n] = surplus
-        if surplus > tol:
+        if surplus > TOLERANCE:
             has_surplus = True
     return has_surplus
 
@@ -312,7 +310,6 @@ def GetLongDurSurplust(solution, t, Msurplust):
 def GetShortDurSurplust(solution, t, Msurplust):
     """Populates `Msurplust[n]` with remaining discharge headroom from pondage (`h=0`) and batteries (`s=3, 2`)."""
     res = solution.static.resolution
-    tol = npfloat(TOLERANCE)
     zero = npfloat(0.0)
     has_surplus = False
     for n in range(solution.static.N_nodes):
@@ -332,11 +329,11 @@ def GetShortDurSurplust(solution, t, Msurplust):
             if discharge_cap_sto < sto_cap:
                 sto_cap = discharge_cap_sto
             add_s = sto_cap - solution.operations.P_discharge[t, n, s]
-            if add_s > zero and solution.operations.P_charge[t, n, s] <= tol:
+            if add_s > zero and solution.operations.P_charge[t, n, s] <= TOLERANCE:
                 surplus += add_s
 
         Msurplust[n] = surplus
-        if surplus > tol:
+        if surplus > TOLERANCE:
             has_surplus = True
     return has_surplus
 
