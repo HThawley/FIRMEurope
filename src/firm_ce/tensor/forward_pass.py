@@ -113,7 +113,7 @@ def ForwardPassPeak(solution):
         UpdateUnbalancedt(solution, t)
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def GetForwardStorageHeadroom(solution, t, n):
     """Total remaining storage charging headroom (GW) at node `n` during the forward pass."""
     if solution.operations.P_deficit[t, n] > TOLERANCE:

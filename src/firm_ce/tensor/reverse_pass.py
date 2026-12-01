@@ -137,7 +137,7 @@ def UpdateStorageMinMaxFuture(solution, t):
                 solution.operations.W_stor_max_future[n, s] = soc
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def UpdateRollingDeficits(solution, t):
     """
     Accrues nodal deficits into `W_rolling_deficits[n]` with two exact physical caps

@@ -266,7 +266,7 @@ def UpdateLocalDischarge(solution, t):
     solution.operations.W_has_curtail = has_curtail
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def GetLongDurSurplust(solution, t, Msurplust):
     """Populates `Msurplust[n]` with remaining discharge headroom from seasonal hydro (`h=1`) and PHES (`s=1, 0`)."""
     res = solution.static.resolution
@@ -293,7 +293,7 @@ def GetLongDurSurplust(solution, t, Msurplust):
     return has_surplus
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def GetShortDurSurplust(solution, t, Msurplust):
     """Populates `Msurplust[n]` with remaining discharge headroom from pondage (`h=0`) and batteries (`s=3, 2`)."""
     res = solution.static.resolution
@@ -318,7 +318,7 @@ def GetShortDurSurplust(solution, t, Msurplust):
     return has_surplus
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def CommitTrickle(solution, t):
     """
     Forward ledger update during `UpdateDynamics` (after a reverse pre-charging pass):
