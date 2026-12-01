@@ -272,7 +272,7 @@ def UpdateLocalDischarge(solution, t):
     solution.operations.W_has_curtail = has_curtail
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+@njit(fastmath=False, boundscheck=BOUNDSCHECK)  # llvm compiler bug on linux with fastmath=True
 def GetLongDurSurplust(solution, t, Msurplust):
     """Populates `Msurplust[n]` with remaining discharge headroom from seasonal hydro (`h=1`) and PHES (`s=1, 0`)."""
     res = solution.static.resolution
@@ -306,7 +306,7 @@ def GetLongDurSurplust(solution, t, Msurplust):
     return has_surplus
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+@njit(fastmath=False, boundscheck=BOUNDSCHECK)  # llvm compiler bug on linux with fastmath=True
 def GetShortDurSurplust(solution, t, Msurplust):
     """Populates `Msurplust[n]` with remaining discharge headroom from pondage (`h=0`) and batteries (`s=3, 2`)."""
     res = solution.static.resolution
