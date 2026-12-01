@@ -120,25 +120,25 @@ def GetForwardStorageHeadroom(solution, t, n):
     zero = npfloat(0.0)
     tol = npfloat(TOLERANCE)
     headroom = zero
-    if solution.operations.P_deficit[t, n] <= tol:
-        res = solution.static.resolution
-        for s in range(solution.static.N_stor):
-            if solution.operations.P_discharge[t, n, s] <= tol:
-                prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
-                if s == 0:
-                    prev_soc += solution.static.Infl_phes[t, n]
-                current_energy_change = res * (
-                    solution.operations.P_charge[t, n, s] * solution.static.Eff_stor_chg[s]
-                )
-                max_e_power = (
-                    (solution.assets.C_stor_E[n, s] - (prev_soc + current_energy_change))
-                    / solution.static.Eff_stor_chg[s]
-                    / res
-                )
-                available_power = solution.assets.C_stor_P[n, s] - solution.operations.P_charge[t, n, s]
-                cap = available_power if available_power < max_e_power else max_e_power
-                if cap > zero:
-                    headroom += cap
+    res = solution.static.resolution
+    for s in range(solution.static.N_stor):
+        prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+        if s == 0:
+            prev_soc += solution.static.Infl_phes[t, n]
+        current_energy_change = res * (
+            solution.operations.P_charge[t, n, s] * solution.static.Eff_stor_chg[s]
+        )
+        max_e_power = (
+            (solution.assets.C_stor_E[n, s] - (prev_soc + current_energy_change))
+            / solution.static.Eff_stor_chg[s]
+            / res
+        )
+        available_power = solution.assets.C_stor_P[n, s] - solution.operations.P_charge[t, n, s]
+        cap = available_power if available_power < max_e_power else max_e_power
+        if cap > zero and solution.operations.P_discharge[t, n, s] <= tol:
+            headroom += cap
+    if solution.operations.P_deficit[t, n] > tol:
+        return zero
     return headroom
 
 

@@ -100,21 +100,20 @@ def _charge_local_node(solution, t, n, unbal):
     tol = npfloat(TOLERANCE)
     zero = npfloat(0.0)
     for s in range(solution.static.N_stor - 1, -1, -1):
-        if solution.operations.P_discharge[t, n, s] <= tol:
-            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
-            if s == 0:
-                prev_soc += solution.static.Infl_phes[t, n]
-            charge_cap = (solution.assets.C_stor_E[n, s] - prev_soc) / solution.static.Eff_stor_chg[s] / res
-            charge_amt = -unbal
-            p_cap = solution.assets.C_stor_P[n, s]
-            if p_cap < charge_amt:
-                charge_amt = p_cap
-            if charge_cap < charge_amt:
-                charge_amt = charge_cap
-            if charge_amt < zero:
-                charge_amt = zero
-            solution.operations.P_charge[t, n, s] = charge_amt
-            unbal += charge_amt
+        prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+        if s == 0:
+            prev_soc += solution.static.Infl_phes[t, n]
+        charge_cap = (solution.assets.C_stor_E[n, s] - prev_soc) / solution.static.Eff_stor_chg[s] / res
+        charge_amt = -unbal
+        p_cap = solution.assets.C_stor_P[n, s]
+        if p_cap < charge_amt:
+            charge_amt = p_cap
+        if charge_cap < charge_amt:
+            charge_amt = charge_cap
+        if charge_amt < zero or solution.operations.P_discharge[t, n, s] > tol:
+            charge_amt = zero
+        solution.operations.P_charge[t, n, s] = charge_amt
+        unbal += charge_amt
     return unbal
 
 
@@ -291,18 +290,17 @@ def GetLongDurSurplust(solution, t, Msurplust):
         if surplus < zero:
             surplus = zero
 
-        for s in range(1, -1, -1):
-            if solution.operations.P_charge[t, n, s] <= tol:
-                prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
-                if s == 0:
-                    prev_soc += solution.static.Infl_phes[t, n]
-                discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
-                sto_cap = solution.assets.C_stor_P[n, s]
-                if discharge_cap_sto < sto_cap:
-                    sto_cap = discharge_cap_sto
-                add_s = sto_cap - solution.operations.P_discharge[t, n, s]
-                if add_s > zero:
-                    surplus += add_s
+        for s in (1, 0):
+            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+            if s == 0:
+                prev_soc += solution.static.Infl_phes[t, n]
+            discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
+            sto_cap = solution.assets.C_stor_P[n, s]
+            if discharge_cap_sto < sto_cap:
+                sto_cap = discharge_cap_sto
+            add_s = sto_cap - solution.operations.P_discharge[t, n, s]
+            if add_s > zero and solution.operations.P_charge[t, n, s] <= tol:
+                surplus += add_s
 
         Msurplust[n] = surplus
         if surplus > tol:
@@ -328,15 +326,14 @@ def GetShortDurSurplust(solution, t, Msurplust):
             surplus = zero
 
         for s in range(solution.static.N_stor - 1, 1, -1):
-            if solution.operations.P_charge[t, n, s] <= tol:
-                prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
-                discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
-                sto_cap = solution.assets.C_stor_P[n, s]
-                if discharge_cap_sto < sto_cap:
-                    sto_cap = discharge_cap_sto
-                add_s = sto_cap - solution.operations.P_discharge[t, n, s]
-                if add_s > zero:
-                    surplus += add_s
+            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+            discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
+            sto_cap = solution.assets.C_stor_P[n, s]
+            if discharge_cap_sto < sto_cap:
+                sto_cap = discharge_cap_sto
+            add_s = sto_cap - solution.operations.P_discharge[t, n, s]
+            if add_s > zero and solution.operations.P_charge[t, n, s] <= tol:
+                surplus += add_s
 
         Msurplust[n] = surplus
         if surplus > tol:
