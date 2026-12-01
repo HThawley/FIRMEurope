@@ -6,6 +6,7 @@ Multi-node, multi-tier generalisation of `APSRC/Simulation.py` (`Reliability`).
 
 from firm_ce.common.constants import FASTMATH, BOUNDSCHECK, TOLERANCE
 from firm_ce.common.jit_overload import njit
+from firm_ce.common.typing import npfloat
 from firm_ce.tensor.dynamics import (
     DispatchPeak,
     GetLongDurSurplust,
@@ -116,27 +117,28 @@ def ForwardPassPeak(solution):
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def GetForwardStorageHeadroom(solution, t, n):
     """Total remaining storage charging headroom (GW) at node `n` during the forward pass."""
-    if solution.operations.P_deficit[t, n] > TOLERANCE:
-        return 0.0
-    res = solution.static.resolution
-    headroom = 0.0
-    for s in range(solution.static.N_stor):
-        if solution.operations.P_discharge[t, n, s] > TOLERANCE:
-            continue
-        prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
-        if s == 0:
-            prev_soc += solution.static.Infl_phes[t, n]
-        current_energy_change = res * (
-            solution.operations.P_charge[t, n, s] * solution.static.Eff_stor_chg[s]
-            - solution.operations.P_discharge[t, n, s] / solution.static.Eff_stor_dis[s]
-        )
-        max_e_power = (
-            (solution.assets.C_stor_E[n, s] - (prev_soc + current_energy_change))
-            / solution.static.Eff_stor_chg[s]
-            / res
-        )
-        available_power = solution.assets.C_stor_P[n, s] - solution.operations.P_charge[t, n, s]
-        headroom += max(0.0, min(available_power, max_e_power))
+    zero = npfloat(0.0)
+    tol = npfloat(TOLERANCE)
+    headroom = zero
+    if solution.operations.P_deficit[t, n] <= tol:
+        res = solution.static.resolution
+        for s in range(solution.static.N_stor):
+            if solution.operations.P_discharge[t, n, s] <= tol:
+                prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+                if s == 0:
+                    prev_soc += solution.static.Infl_phes[t, n]
+                current_energy_change = res * (
+                    solution.operations.P_charge[t, n, s] * solution.static.Eff_stor_chg[s]
+                )
+                max_e_power = (
+                    (solution.assets.C_stor_E[n, s] - (prev_soc + current_energy_change))
+                    / solution.static.Eff_stor_chg[s]
+                    / res
+                )
+                available_power = solution.assets.C_stor_P[n, s] - solution.operations.P_charge[t, n, s]
+                cap = available_power if available_power < max_e_power else max_e_power
+                if cap > zero:
+                    headroom += cap
     return headroom
 
 

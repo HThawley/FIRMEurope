@@ -93,20 +93,28 @@ def GetNaiveCurtailDeficit(solution, t):
     solution.operations.W_has_curtail = has_curtail
 
 
-@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def _charge_local_node(solution, t, n, unbal):
     """Charges local storage from shortest to longest duration (`s = 3 -> 0`) when `unbal < 0`."""
     res = solution.static.resolution
+    tol = npfloat(TOLERANCE)
+    zero = npfloat(0.0)
     for s in range(solution.static.N_stor - 1, -1, -1):
-        if solution.operations.P_discharge[t, n, s] > TOLERANCE:
-            continue
-        prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
-        if s == 0:
-            prev_soc += solution.static.Infl_phes[t, n]
-        charge_cap = (solution.assets.C_stor_E[n, s] - prev_soc) / solution.static.Eff_stor_chg[s] / res
-        charge_amt = max(0.0, min(-unbal, solution.assets.C_stor_P[n, s], charge_cap))
-        solution.operations.P_charge[t, n, s] = charge_amt
-        unbal += charge_amt
+        if solution.operations.P_discharge[t, n, s] <= tol:
+            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+            if s == 0:
+                prev_soc += solution.static.Infl_phes[t, n]
+            charge_cap = (solution.assets.C_stor_E[n, s] - prev_soc) / solution.static.Eff_stor_chg[s] / res
+            charge_amt = -unbal
+            p_cap = solution.assets.C_stor_P[n, s]
+            if p_cap < charge_amt:
+                charge_amt = p_cap
+            if charge_cap < charge_amt:
+                charge_amt = charge_cap
+            if charge_amt < zero:
+                charge_amt = zero
+            solution.operations.P_charge[t, n, s] = charge_amt
+            unbal += charge_amt
     return unbal
 
 
@@ -270,25 +278,34 @@ def UpdateLocalDischarge(solution, t):
 def GetLongDurSurplust(solution, t, Msurplust):
     """Populates `Msurplust[n]` with remaining discharge headroom from seasonal hydro (`h=1`) and PHES (`s=1, 0`)."""
     res = solution.static.resolution
+    tol = npfloat(TOLERANCE)
+    zero = npfloat(0.0)
     has_surplus = False
     for n in range(solution.static.N_nodes):
         prev_hyd = solution.operations.Soc0_hyd[n, 1] if t == 0 else solution.operations.Soc_hyd[t - 1, n, 1]
         discharge_cap_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, 1]) / res
-        surplus = max(0.0, min(solution.assets.C_hyd_P[n, 1], discharge_cap_hyd) - solution.operations.P_hyd[t, n, 1])
+        hyd_cap = solution.assets.C_hyd_P[n, 1]
+        if discharge_cap_hyd < hyd_cap:
+            hyd_cap = discharge_cap_hyd
+        surplus = hyd_cap - solution.operations.P_hyd[t, n, 1]
+        if surplus < zero:
+            surplus = zero
 
         for s in range(1, -1, -1):
-            if solution.operations.P_charge[t, n, s] > TOLERANCE:
-                continue
-            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
-            if s == 0:
-                prev_soc += solution.static.Infl_phes[t, n]
-            discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
-            surplus += max(
-                0.0, min(solution.assets.C_stor_P[n, s], discharge_cap_sto) - solution.operations.P_discharge[t, n, s]
-            )
+            if solution.operations.P_charge[t, n, s] <= tol:
+                prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+                if s == 0:
+                    prev_soc += solution.static.Infl_phes[t, n]
+                discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
+                sto_cap = solution.assets.C_stor_P[n, s]
+                if discharge_cap_sto < sto_cap:
+                    sto_cap = discharge_cap_sto
+                add_s = sto_cap - solution.operations.P_discharge[t, n, s]
+                if add_s > zero:
+                    surplus += add_s
 
         Msurplust[n] = surplus
-        if surplus > TOLERANCE:
+        if surplus > tol:
             has_surplus = True
     return has_surplus
 
@@ -297,23 +314,32 @@ def GetLongDurSurplust(solution, t, Msurplust):
 def GetShortDurSurplust(solution, t, Msurplust):
     """Populates `Msurplust[n]` with remaining discharge headroom from pondage (`h=0`) and batteries (`s=3, 2`)."""
     res = solution.static.resolution
+    tol = npfloat(TOLERANCE)
+    zero = npfloat(0.0)
     has_surplus = False
     for n in range(solution.static.N_nodes):
         prev_hyd = solution.operations.Soc0_hyd[n, 0] if t == 0 else solution.operations.Soc_hyd[t - 1, n, 0]
         discharge_cap_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, 0]) / res
-        surplus = max(0.0, min(solution.assets.C_hyd_P[n, 0], discharge_cap_hyd) - solution.operations.P_hyd[t, n, 0])
+        hyd_cap = solution.assets.C_hyd_P[n, 0]
+        if discharge_cap_hyd < hyd_cap:
+            hyd_cap = discharge_cap_hyd
+        surplus = hyd_cap - solution.operations.P_hyd[t, n, 0]
+        if surplus < zero:
+            surplus = zero
 
         for s in range(solution.static.N_stor - 1, 1, -1):
-            if solution.operations.P_charge[t, n, s] > TOLERANCE:
-                continue
-            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
-            discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
-            surplus += max(
-                0.0, min(solution.assets.C_stor_P[n, s], discharge_cap_sto) - solution.operations.P_discharge[t, n, s]
-            )
+            if solution.operations.P_charge[t, n, s] <= tol:
+                prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+                discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
+                sto_cap = solution.assets.C_stor_P[n, s]
+                if discharge_cap_sto < sto_cap:
+                    sto_cap = discharge_cap_sto
+                add_s = sto_cap - solution.operations.P_discharge[t, n, s]
+                if add_s > zero:
+                    surplus += add_s
 
         Msurplust[n] = surplus
-        if surplus > TOLERANCE:
+        if surplus > tol:
             has_surplus = True
     return has_surplus
 
