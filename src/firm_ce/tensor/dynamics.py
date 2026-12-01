@@ -97,6 +97,8 @@ def _charge_local_node(solution, t, n, unbal):
     """Charges local storage from shortest to longest duration (`s = 3 -> 0`) when `unbal < 0`."""
     res = solution.static.resolution
     for s in range(solution.static.N_stor - 1, -1, -1):
+        if solution.operations.P_discharge[t, n, s] > TOLERANCE:
+            continue
         prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
         if s == 0:
             prev_soc += solution.static.Infl_phes[t, n]
@@ -274,6 +276,8 @@ def GetLongDurSurplust(solution, t, Msurplust):
         surplus = max(0.0, min(solution.assets.C_hyd_P[n, 1], discharge_cap_hyd) - solution.operations.P_hyd[t, n, 1])
 
         for s in (1, 0):
+            if solution.operations.P_charge[t, n, s] > TOLERANCE:
+                continue
             prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
             if s == 0:
                 prev_soc += solution.static.Infl_phes[t, n]
@@ -299,6 +303,8 @@ def GetShortDurSurplust(solution, t, Msurplust):
         surplus = max(0.0, min(solution.assets.C_hyd_P[n, 0], discharge_cap_hyd) - solution.operations.P_hyd[t, n, 0])
 
         for s in range(solution.static.N_stor - 1, 1, -1):
+            if solution.operations.P_charge[t, n, s] > TOLERANCE:
+                continue
             prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
             discharge_cap_sto = prev_soc * solution.static.Eff_stor_dis[s] / res
             surplus += max(
@@ -315,17 +321,33 @@ def GetShortDurSurplust(solution, t, Msurplust):
 def CommitTrickle(solution, t):
     """
     Forward ledger update during `UpdateDynamics` (after a reverse pre-charging pass):
-    preserves reverse-pass charge/discharge/peak adjustments and discharges newly pre-charged
-    storage energy into any remaining nodal deficits (`unbal > TOLERANCE`).
+    clamps reverse-pass charge/discharge/hydro allocations to physical energy bounds,
+    and discharges newly pre-charged storage energy into any remaining nodal deficits (`unbal > TOLERANCE`).
     """
+    res = solution.static.resolution
     has_deficit = False
     has_curtail = False
     for n in range(solution.static.N_nodes):
         unbal = solution.operations.P_unbalanced[t, n]
 
         for s in range(solution.static.N_stor):
+            prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
+            if s == 0:
+                prev_soc += solution.static.Infl_phes[t, n]
+
+            max_chg = max(
+                0.0,
+                (solution.assets.C_stor_E[n, s] - prev_soc) / solution.static.Eff_stor_chg[s] / res,
+            )
+            max_dis = max(0.0, prev_soc * solution.static.Eff_stor_dis[s] / res)
+            solution.operations.P_charge[t, n, s] = min(solution.operations.P_charge[t, n, s], max_chg)
+            solution.operations.P_discharge[t, n, s] = min(solution.operations.P_discharge[t, n, s], max_dis)
+
             unbal += solution.operations.P_charge[t, n, s] - solution.operations.P_discharge[t, n, s]
         for h in range(solution.static.N_hyd):
+            prev_hyd = solution.operations.Soc0_hyd[n, h] if t == 0 else solution.operations.Soc_hyd[t - 1, n, h]
+            max_hyd = max(0.0, (prev_hyd + solution.static.Infl_hyd[t, n, h]) / res)
+            solution.operations.P_hyd[t, n, h] = min(solution.operations.P_hyd[t, n, h], max_hyd)
             unbal -= solution.operations.P_hyd[t, n, h]
         for k in range(solution.static.N_peak):
             unbal -= solution.operations.P_peak[t, n, k]

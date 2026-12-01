@@ -1,6 +1,11 @@
 import pytest
 
-from firm_ce.tensor.dynamics import ResetAnnualBudgets
+from firm_ce.tensor.dynamics import (
+    GetLongDurSurplust,
+    GetShortDurSurplust,
+    ResetAnnualBudgets,
+    UpdateLocalCharge,
+)
 from firm_ce.tensor.forward_pass import (
     ForwardPassPeak,
     ForwardPassRenewables,
@@ -132,3 +137,50 @@ def test_forward_pass_peak_merit_order(make_solution):
     assert o.P_peak[0, 1, 2] == pytest.approx(1.0, abs=1e-5)
     assert o.P_peak[0, 0, 2] == pytest.approx(0.5, abs=1e-5)
     assert o.P_deficit[0, 1] == pytest.approx(0.0, abs=1e-5)
+
+
+def test_forward_pass_charge_discharge_mutual_exclusion(make_solution):
+    """
+    Regression test for Pass 1 charge-discharge mutual exclusion:
+    - GetShortDurSurplust / GetLongDurSurplust must exclude storage tiers currently charging (P_charge > TOLERANCE).
+    - GetForwardStorageHeadroom must return 0 for nodes in deficit and exclude tiers currently discharging.
+    - UpdateLocalCharge must not charge a storage tier that is already discharging in the same interval.
+    """
+    sol = make_solution(intervals=1, nodes=2, lines=[(0, 1, 1.0, 10.0)], resolution=1.0)
+    s, a, o = sol.static, sol.assets, sol.operations
+    s.Eff_stor_chg[:] = 1.0
+    s.Eff_stor_dis[:] = 1.0
+
+    # Node 0: B2 (s=3) and CLPHES (s=1) have stored energy, but B2 is actively charging
+    a.C_stor_P[0, 3], a.C_stor_E[0, 3], o.Soc0_stor[0, 3] = 4.0, 10.0, 5.0
+    a.C_stor_P[0, 2], a.C_stor_E[0, 2], o.Soc0_stor[0, 2] = 3.0, 10.0, 5.0
+    a.C_stor_P[0, 1], a.C_stor_E[0, 1], o.Soc0_stor[0, 1] = 5.0, 20.0, 10.0
+    o.P_charge[0, 0, 3] = 1.0
+    o.P_charge[0, 0, 1] = 2.0
+
+    buf = o.W_surplus
+    # Short-duration surplus should only count B4 (3.0 GW) and skip charging B2
+    assert GetShortDurSurplust(sol, 0, buf) is True
+    assert buf[0] == pytest.approx(3.0, abs=1e-5)
+    # Long-duration surplus should skip charging CLPHES -> 0.0 GW
+    assert GetLongDurSurplust(sol, 0, buf) is False
+    assert buf[0] == pytest.approx(0.0, abs=1e-5)
+
+    # Node 1: B2 (s=3) is discharging (2.0 GW), B4 (s=2) is idle with 3.0 GW charging headroom
+    a.C_stor_P[1, 3], a.C_stor_E[1, 3], o.Soc0_stor[1, 3] = 4.0, 10.0, 5.0
+    a.C_stor_P[1, 2], a.C_stor_E[1, 2], o.Soc0_stor[1, 2] = 3.0, 10.0, 5.0
+    o.P_discharge[0, 1, 3] = 2.0
+
+    # When Node 1 is in deficit, charging headroom must be 0
+    o.P_deficit[0, 1] = 1.0
+    assert GetForwardStorageHeadroom(sol, 0, 1) == pytest.approx(0.0, abs=1e-5)
+
+    # When Node 1 is not in deficit, headroom excludes discharging B2 and only counts B4 (3.0 GW)
+    o.P_deficit[0, 1] = 0.0
+    assert GetForwardStorageHeadroom(sol, 0, 1) == pytest.approx(3.0, abs=1e-5)
+
+    # UpdateLocalCharge must skip discharging B2 (s=3) and charge B4 (s=2) instead
+    o.P_unbalanced[0, 1] = 0.0  # unbal after subtracting P_discharge[0,1,3]=2.0 is -2.0
+    UpdateLocalCharge(sol, 0)
+    assert o.P_charge[0, 1, 3] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_charge[0, 1, 2] == pytest.approx(2.0, abs=1e-5)

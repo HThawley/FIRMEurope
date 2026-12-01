@@ -240,6 +240,48 @@ def test_commit_trickle_discharges_precharged_storage(make_solution):
     assert o.P_deficit[1, 0] == pytest.approx(1.5, abs=1e-5)
 
 
+def test_commit_trickle_clamps_to_physical_energy_bounds(make_solution):
+    """
+    Regression test: CommitTrickle must clamp P_charge, P_discharge, and P_hyd to physical
+    energy headroom from prev_soc / prev_hyd so UpdateSOCt never produces negative SOC or
+    silent over-charging beyond C_E.
+    """
+    sol = make_solution(intervals=2, nodes=1, lines=[], resolution=2.0)
+    s, a, o = sol.static, sol.assets, sol.operations
+    s.Eff_stor_chg[:] = 0.8
+    s.Eff_stor_dis[:] = 0.8
+
+    # s=3 (bess2h): prev_soc = 1.0 GWh -> max_dis = 1.0 * 0.8 / 2.0 = 0.4 GW
+    a.C_stor_P[0, 3], a.C_stor_E[0, 3] = 5.0, 10.0
+    o.Soc_stor[0, 0, 3] = 1.0
+    o.P_discharge[1, 0, 3] = 1.5  # Exceeds max_dis (0.4 GW)
+
+    # s=2 (bess4h): prev_soc = 9.2 GWh, C_E = 10.0 -> max_chg = 0.8 / 0.8 / 2.0 = 0.5 GW
+    a.C_stor_P[0, 2], a.C_stor_E[0, 2] = 5.0, 10.0
+    o.Soc_stor[0, 0, 2] = 9.2
+    o.P_charge[1, 0, 2] = 2.0  # Exceeds max_chg (0.5 GW)
+
+    # h=1 (reservoir): prev_hyd = 0.5 GWh, inflow = 0.1 GWh -> max_hyd = 0.6 / 2.0 = 0.3 GW
+    a.C_hyd_P[0, 1], a.C_hyd_E[0, 1] = 5.0, 50.0
+    o.Soc_hyd[0, 0, 1] = 0.5
+    s.Infl_hyd[1, 0, 1] = 0.1
+    o.P_hyd[1, 0, 1] = 0.8  # Exceeds max_hyd (0.3 GW)
+
+    o.P_unbalanced[1, 0] = 0.0
+    CommitTrickle(sol, 1)
+    UpdateSOCt(sol, 1)
+
+    assert o.P_discharge[1, 0, 3] == pytest.approx(0.4, abs=1e-5)
+    assert o.P_charge[1, 0, 2] == pytest.approx(0.5, abs=1e-5)
+    assert o.P_hyd[1, 0, 1] == pytest.approx(0.3, abs=1e-5)
+    assert o.Soc_stor[1, 0, 3] == pytest.approx(0.0, abs=1e-5)
+    assert o.Soc_stor[1, 0, 2] == pytest.approx(10.0, abs=1e-5)
+    assert o.Soc_hyd[1, 0, 1] == pytest.approx(0.0, abs=1e-5)
+    # Net nodal balance: 0 + 0.5 - 0.4 - 0.3 = -0.2 -> curtail = 0.2, deficit = 0.0
+    assert o.P_curtail[1, 0] == pytest.approx(0.2, abs=1e-5)
+    assert o.P_deficit[1, 0] == pytest.approx(0.0, abs=1e-5)
+
+
 def test_peak_headroom_and_fuel_budget_scaling(make_solution):
     """Verifies GetPeakHeadroom, DispatchPeak, and GetTotalPeakHeadroomBound scale with resolution."""
     sol = make_solution(intervals=2, nodes=1, lines=[], resolution=2.0, years=1)

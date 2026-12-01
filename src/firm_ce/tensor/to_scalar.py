@@ -3,7 +3,7 @@ import numpy as np
 
 from firm_ce.common.constants import TOLERANCE
 from firm_ce.common.typing import npfloat
-from firm_ce.scalar.methods import generator_m, storage_m
+from firm_ce.scalar.methods import fuel_m, generator_m, storage_m
 from firm_ce.scalar.solution import Solution, Solution_InstanceType
 from firm_ce.system.costs_common import (
     apportion_new_phes,
@@ -11,13 +11,17 @@ from firm_ce.system.costs_common import (
     get_line_costs,
     get_storage_costs,
 )
-from firm_ce.tensor.solution import SolutionTensorType
+from firm_ce.tensor.solution import SolutionTensorType, prep_solution_for_postprocessing
 
 
 def map_tensor_to_scalar(
     scenario,
     solutionTensor: SolutionTensorType,
 ) -> Solution_InstanceType:
+    if not np.any(solutionTensor.operations.P_pfix) and not np.any(solutionTensor.operations.P_nuke):
+        if solutionTensor.evaluated:
+            prep_solution_for_postprocessing(solutionTensor)
+
     assets = solutionTensor.assets
     ops = solutionTensor.operations
     res = solutionTensor.static.resolution
@@ -104,7 +108,12 @@ def map_tensor_to_scalar(
             p_idx = sto.candidate_p_x_idx
             e_idx = sto.candidate_e_x_idx
             sto.new_build_p = npfloat(x_abs[p_idx]) if p_idx != -1 else npfloat(0.0)
-            sto.new_build_e = npfloat(x_abs[e_idx]) if e_idx != -1 else npfloat(0.0)
+            if sto.duration > 0:
+                sto.new_build_e = sto.new_build_p * npfloat(sto.duration)
+                sto.min_build_e = sto.min_build_p * npfloat(sto.duration)
+                sto.max_build_e = sto.max_build_p * npfloat(sto.duration)
+            else:
+                sto.new_build_e = npfloat(x_abs[e_idx]) if e_idx != -1 else npfloat(0.0)
 
         sto.power_capacity = sto.initial_power_capacity + sto.new_build_p
         sto.energy_capacity = sto.initial_energy_capacity + sto.new_build_e
@@ -173,6 +182,34 @@ def map_tensor_to_scalar(
         node.deficits = ops.P_deficit[:, n].copy()
         node.curtail = -ops.P_curtail[:, n].copy()
         node.imports_exports = ops.P_import[:, n]
+
+    # Update Fuels (remaining_energy trajectory per year)
+    s = solutionTensor.static
+    year_first_t = np.asarray(solution.static.year_first_t, dtype=int)
+    n_intervals = int(solution.static.intervals_count)
+    for fuel in solution.fleet.fuels.values():
+        if len(fuel.annual_limit) == 0:
+            continue
+        fuel_m.allocate_memory(fuel, n_intervals)
+        fname = fuel.name.lower()
+        if fname == "biomass":
+            peak_trace = ops.P_peak[:, :, 0].sum(axis=1)
+        elif fname == "biogas":
+            peak_trace = ops.P_peak[:, :, 1].sum(axis=1)
+        else:
+            peak_trace = None
+
+        for y_idx, start_t in enumerate(year_first_t):
+            end_t = int(year_first_t[y_idx + 1]) if (y_idx + 1 < len(year_first_t)) else n_intervals
+            start_t, end_t = int(start_t), min(end_t, n_intervals)
+            if start_t >= end_t:
+                continue
+            budget_y = float(fuel.annual_limit[y_idx])
+            if peak_trace is not None and not np.isinf(budget_y):
+                cum_used = np.cumsum(peak_trace[start_t:end_t]) * res
+                fuel.remaining_energy[start_t:end_t] = budget_y - cum_used
+            else:
+                fuel.remaining_energy[start_t:end_t] = budget_y
 
     solution.evaluated = solutionTensor.evaluated
     solution.penalties = solutionTensor.penalties

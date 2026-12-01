@@ -116,9 +116,13 @@ def ForwardPassPeak(solution):
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def GetForwardStorageHeadroom(solution, t, n):
     """Total remaining storage charging headroom (GW) at node `n` during the forward pass."""
+    if solution.operations.P_deficit[t, n] > TOLERANCE:
+        return 0.0
     res = solution.static.resolution
     headroom = 0.0
     for s in range(solution.static.N_stor):
+        if solution.operations.P_discharge[t, n, s] > TOLERANCE:
+            continue
         prev_soc = solution.operations.Soc0_stor[n, s] if t == 0 else solution.operations.Soc_stor[t - 1, n, s]
         if s == 0:
             prev_soc += solution.static.Infl_phes[t, n]

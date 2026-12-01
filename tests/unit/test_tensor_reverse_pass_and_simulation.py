@@ -340,3 +340,43 @@ def test_simulate_early_exits_and_infeasibility_bound(make_solution):
     assert sol.simulated is True
     # ReversePassPeak was skipped, so no pre-charging occurred at t=0
     assert o.P_charge[0, 0, 3] == pytest.approx(0.0, abs=1e-5)
+
+
+def test_reverse_pass_min_future_not_inflated_and_tier_coupled_cap(make_solution):
+    """
+    Regression test for reverse-pass envelope soundness:
+    1. FillPrechargers must update W_stor_max_future without inflating W_stor_min_future,
+       since pre-charged energy is earmarked for future deficit consumption.
+    2. UpdateRollingDeficits must couple per-tier unused discharge power with that same
+       tier's remaining energy headroom (preventing cross-tier power/energy phantom capacity).
+    """
+    sol = make_solution(intervals=2, nodes=1, lines=[], resolution=1.0)
+    s, a, o = sol.static, sol.assets, sol.operations
+    s.Eff_stor_chg[:] = 0.8
+    s.Eff_stor_dis[:] = 0.8
+
+    # Part 1: FillPrechargers must leave W_stor_min_future untouched
+    a.C_stor_P[0, 3], a.C_stor_E[0, 3] = 5.0, 10.0
+    o.W_stor_min_future[0, 3] = 0.0
+    o.W_stor_max_future[0, 3] = 2.0
+    o.W_rolling_deficits[0] = 1.6  # needs 2.5 GW charge at rt_eff = 0.64 -> adds 2.0 GWh stored
+    assert bool(SetupPrechargePools(sol, 0)) is True
+    FillPrechargers(sol, 0, 0, 2.5)
+    assert o.W_stor_max_future[0, 3] == pytest.approx(4.0, abs=1e-5)
+    assert o.W_stor_min_future[0, 3] == pytest.approx(0.0, abs=1e-5)
+
+    # Part 2: Tier s=3 has 5 GW unused power but 0 energy headroom (full);
+    # tier s=1 has 0 unused power (discharging at max) but 10 GWh energy headroom.
+    # Neither tier can deliver additional energy at t=1 -> rolling deficit must remain 0.
+    o.W_rolling_deficits[0] = 0.0
+    a.C_stor_P[0, 3], a.C_stor_E[0, 3] = 5.0, 10.0
+    o.P_discharge[1, 0, 3] = 0.0
+    o.W_stor_max_future[0, 3] = 10.0
+
+    a.C_stor_P[0, 1], a.C_stor_E[0, 1] = 4.0, 20.0
+    o.P_discharge[1, 0, 1] = 4.0
+    o.W_stor_max_future[0, 1] = 10.0
+
+    o.P_deficit[1, 0] = 5.0
+    assert bool(UpdateRollingDeficits(sol, 1)) is False
+    assert o.W_rolling_deficits[0] == pytest.approx(0.0, abs=1e-5)

@@ -156,7 +156,13 @@ def UpdateRollingDeficits(solution, t):
         if def_t > TOLERANCE:
             unused_dis_p = 0.0
             for s in range(nstor):
-                unused_dis_p += max(0.0, solution.assets.C_stor_P[n, s] - solution.operations.P_discharge[t, n, s])
+                rem_p = max(0.0, solution.assets.C_stor_P[n, s] - solution.operations.P_discharge[t, n, s])
+                rem_e_p = (
+                    max(0.0, solution.assets.C_stor_E[n, s] - solution.operations.W_stor_max_future[n, s])
+                    * solution.static.Eff_stor_dis[s]
+                    / res
+                )
+                unused_dis_p += min(rem_p, rem_e_p)
             rolling_deficits[n] += min(def_t, unused_dis_p)
 
         if rolling_deficits[n] > TOLERANCE:
@@ -263,7 +269,6 @@ def FillPrechargers(solution, t, n, transfer_amount):
 
             energy_added = allocated * solution.static.Eff_stor_chg[s] * res
             solution.operations.W_stor_max_future[n, s] += energy_added
-            solution.operations.W_stor_min_future[n, s] += energy_added
 
             rt_eff = solution.static.Eff_stor_chg[s] * solution.static.Eff_stor_dis[s]
             rolling_deficits[n] = max(0.0, rolling_deficits[n] - allocated * rt_eff)
