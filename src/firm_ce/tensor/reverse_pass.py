@@ -17,6 +17,7 @@ At each backward step `t = N_intervals-1 .. 0`:
 
 from firm_ce.common.constants import FASTMATH, BOUNDSCHECK, TOLERANCE
 from firm_ce.common.jit_overload import njit
+from firm_ce.common.typing import npfloat
 from firm_ce.tensor.dynamics import (
     CommitTrickle,
     DispatchPeak,
@@ -148,22 +149,27 @@ def UpdateRollingDeficits(solution, t):
     nodes = solution.static.N_nodes
     nstor = solution.static.N_stor
     res = solution.static.resolution
+    zero = npfloat(0.0)
     rolling_deficits = solution.operations.W_rolling_deficits
     has_rolling_def = False
 
     for n in range(nodes):
         def_t = solution.operations.P_deficit[t, n]
         if def_t > TOLERANCE:
-            unused_dis_p = 0.0
+            unused_dis_p = zero
             for s in range(nstor):
-                rem_p = max(0.0, solution.assets.C_stor_P[n, s] - solution.operations.P_discharge[t, n, s])
+                rem_p = solution.assets.C_stor_P[n, s] - solution.operations.P_discharge[t, n, s]
+                if rem_p < zero:
+                    rem_p = zero
                 rem_e_p = (
-                    max(0.0, solution.assets.C_stor_E[n, s] - solution.operations.W_stor_max_future[n, s])
+                    (solution.assets.C_stor_E[n, s] - solution.operations.W_stor_max_future[n, s])
                     * solution.static.Eff_stor_dis[s]
                     / res
                 )
-                unused_dis_p += min(rem_p, rem_e_p)
-            rolling_deficits[n] += min(def_t, unused_dis_p)
+                if rem_e_p < zero:
+                    rem_e_p = zero
+                unused_dis_p += rem_p if rem_p < rem_e_p else rem_e_p
+            rolling_deficits[n] += def_t if def_t < unused_dis_p else unused_dis_p
 
         if rolling_deficits[n] > TOLERANCE:
             max_deliv_e = 0.0
