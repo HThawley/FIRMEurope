@@ -378,15 +378,17 @@ class StaticTensor:
             elif gen.unit_type == "nuclear":
                 self.R_nuke_mask[n] = True
                 self.Ex_nuke[n] += gen.initial_capacity
-                self.Cf_nuke[:, n] += gen.data
-                counts[4, n] += 1
+                if len(gen.data) > 0:
+                    self.Cf_nuke[:, n] += gen.data
+                    counts[4, n] += 1
                 nuke_avail_sum[n] += gen.availability
                 nuke_min_sum[n] += gen.min_operating
                 nuke_param_cnt[n] += 1
             elif gen.unit_type in ("nuclear_lte", "nuclear_LTE"):
                 self.R_nlte_mask[n] = True
-                self.Cf_nlte[:, n] += gen.data
-                counts[5, n] += 1
+                if len(gen.data) > 0:
+                    self.Cf_nlte[:, n] += gen.data
+                    counts[5, n] += 1
                 nuke_avail_sum[n] += gen.availability
                 nuke_min_sum[n] += gen.min_operating
                 nuke_param_cnt[n] += 1

@@ -169,7 +169,7 @@ def load_datafiles_to_generators(
                 datafiles_imported_dict,
                 limit_timesteps,
                 yeartuple,
-                not generator.is_flexible,
+                not (generator.is_flexible or generator.is_baseload),
                 interval_aggregation=interval_aggregation,
             ),
             resolution,
