@@ -100,14 +100,24 @@ def get_x(
     return xs
 
 
-def build_and_evaluate_solutions(scenario, xs, mhmga_indices=None):
+def build_and_evaluate_solutions(scenario, xs, mhmga_indices=None, skip_duplicates=False):
     if not scenario.data_status:
         scenario.load_datafiles()
 
     if scenario.config.type == "single_time":
         scenario.build_and_evaluate_solution(xs)
     elif scenario.config.type.startswith("mhmga"):
-        scenario.build_and_evaluate_noptima(xs[mhmga_indices])
+        if skip_duplicates and len(xs) > 1:
+            opt = xs[0]
+            to_keep = [0]
+            for i in mhmga_indices:
+                if np.allclose(xs[i], opt, atol=1e-4):
+                    continue
+                to_keep.append(i)
+            mhmga_indices = to_keep
+
+        scenario.build_and_evaluate_noptima(xs[mhmga_indices], retain=True)
+    return mhmga_indices
 
 
 def load_scenario(
@@ -477,13 +487,13 @@ def plot_behaviours(scenario, idx: int = 0):
 
 
 if __name__ == "__main__":
-    RUN_MODE = r"results\firmeur_test_20261113_144908"
+    RUN_MODE = r"results\firmeur_35_7pc_20261201_160423"
 
     start_time = time.time()
     model = Model(model_location=RUN_MODE)
     print(f"Model build time: {time.time() - start_time:.4f} seconds")
 
-    for name in ("test",):
+    for name in ("7percent",):
         scenario = model.scenarios[name]
         scenario.load_datafiles()
 
@@ -492,20 +502,13 @@ if __name__ == "__main__":
         indices = None
         if scenario.config.type.startswith("mhmga"):
             # indices = get_diverse_indices(scenario, xs, 47)
-            indices = list(range(29))
+            indices = list(range(7))
             # indices = [0]
-        # raise KeyboardInterrupt
-        build_and_evaluate_solutions(scenario, xs=xs, mhmga_indices=indices)
 
+        indices = build_and_evaluate_solutions(scenario, xs=xs, mhmga_indices=indices, skip_duplicates=True)
         run_statistics(scenario, write=True)
+        raise KeyboardInterrupt
 
-        # quick hack
-        nopt = scenario.noptimaTensors[0].lcoe
-        dup_mask = np.isclose([n.lcoe for n in scenario.noptimaTensors], nopt, rtol=1e-6)
-        scenario.noptima = [n for n, dup in zip(scenario.noptima, dup_mask) if not dup]
-        scenario.noptimaTensors = [n for n, dup in zip(scenario.noptimaTensors, dup_mask) if not dup]
-
-        # run_statistics(scenario, write=True)
         run_cost_monte_carlo(scenario, n_samples=10_000, rel_halfwidth=0.2)
         plot_solutions(scenario, mga_rel=1.11)
         plot_heatmaps(scenario, mga_rel=1.1)
