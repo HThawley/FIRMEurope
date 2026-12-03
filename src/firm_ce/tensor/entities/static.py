@@ -19,7 +19,8 @@ Technology Index Axes:
 - Storage `s in {0..3}` : 0 = `olphes`, 1 = `clphes|nphes`, 2 = `bess4h`, 3 = `bess2h`
                           (longest -> shortest duration; assumed, not enforced).
 - Hydro   `h in {0..1}` : 0 = `pond` (pondage), 1 = `hydro` (seasonal reservoir).
-- Peak    `k in {0..3}` : 0 = `nuke_flex` (flexible baseload nuclear), 1 = `biom` (biomass), 2 = `biog` (biogas), 3 = `ocgt` (open-cycle gas).
+- Baseload `m in {0}`   : 0 = `nuke` (nuclear baseload; extensible to additional baseload tiers such as coal).
+- Peak    `k in {0..2}` : 0 = `biom` (biomass), 1 = `biog` (biogas), 2 = `ocgt` (open-cycle gas).
 """
 
 import numpy as np
@@ -76,13 +77,13 @@ if JIT_ENABLED:
         ("Cf_nuke_sum", nbfloat[:]),
         # (N_intervals, N_nodes, N_hyd)
         ("Infl_hyd", nbfloat[:, :, :]),
-        # (N_years, 2) -> 0: biomass (k=1), 1: biogas (k=2)
+        # (N_years, N_peak - 1) -> 0: biomass, 1: biogas
         ("B_peak", nbfloat[:, :]),  # annual fuel budget
         # -- Initial SOC Fractions & Generator Availability / Must-Run Floors --
         ("Init_soc_stor", nbfloat[:, :]),
         ("Init_soc_hyd", nbfloat[:, :]),
-        ("Avail_nuke", nbfloat[:]),
-        ("Min_nuke", nbfloat[:]),
+        ("Avail_base", nbfloat[:, :]),
+        ("Min_base", nbfloat[:, :]),
         ("Avail_peak", nbfloat[:, :]),
         # -- Existing Capacity --
         # (N_nodes,)
@@ -106,6 +107,7 @@ if JIT_ENABLED:
         ("N_hvi", nbintp),
         ("N_stor", nbintp),
         ("N_hyd", nbintp),
+        ("N_baseload", nbintp),
         ("N_peak", nbintp),
         # (N_nodes,)
         ("nodel_int", nbintp[:]),
@@ -294,9 +296,10 @@ class StaticTensor:
 
         self.N_stor = 4  # 0: olphes, 1: clphes/aa_phes/e_phes, 2: bess4h, 3: bess2h
         self.N_hyd = 2  # 0: pond, 1: hydro
-        self.N_peak = 4  # 0: nuclear_flex, 1: biomass, 2: biogas, 3: ocgt
+        self.N_baseload = 1  # 0: nuclear (extensible to additional baseload tiers)
+        self.N_peak = 3  # 0: biomass, 1: biogas, 2: ocgt
 
-        self.B_peak = np.zeros((self.N_years, 2), npfloat)  # 0: biomass (k=1), 1: biogas (k=2)
+        self.B_peak = np.zeros((self.N_years, self.N_peak - 1), npfloat)
         for fuel in fleet.fuels.values():
             if fuel.name == "biomass":
                 self.B_peak[:, 0] = fuel.annual_limit
@@ -350,8 +353,8 @@ class StaticTensor:
         self.Infl_phes = np.zeros((self.N_intervals, self.N_nodes), npfloat)
         self.Infl_hyd = np.zeros((self.N_intervals, self.N_nodes, self.N_hyd), npfloat)
 
-        self.Avail_nuke = np.ones(self.N_nodes, npfloat)
-        self.Min_nuke = np.zeros(self.N_nodes, npfloat)
+        self.Avail_base = np.ones((self.N_nodes, self.N_baseload), npfloat)
+        self.Min_base = np.zeros((self.N_nodes, self.N_baseload), npfloat)
         self.Avail_peak = np.ones((self.N_nodes, self.N_peak), npfloat)
         nuke_param_cnt = np.zeros(self.N_nodes, npint)
         nuke_avail_sum = np.zeros(self.N_nodes, npfloat)
@@ -393,16 +396,16 @@ class StaticTensor:
                 nuke_min_sum[n] += gen.min_operating
                 nuke_param_cnt[n] += 1
             elif gen.unit_type == "biomass":
-                self.Avail_peak[n, 1] = gen.availability
+                self.Avail_peak[n, 0] = gen.availability
             elif gen.unit_type == "biogas":
-                self.Avail_peak[n, 2] = gen.availability
+                self.Avail_peak[n, 1] = gen.availability
             elif gen.unit_type == "ocgt":
-                self.Avail_peak[n, 3] = gen.availability
+                self.Avail_peak[n, 2] = gen.availability
 
         for n in range(self.N_nodes):
             if nuke_param_cnt[n] > 0:
-                self.Avail_nuke[n] = nuke_avail_sum[n] / nuke_param_cnt[n]
-                self.Min_nuke[n] = nuke_min_sum[n] / nuke_param_cnt[n]
+                self.Avail_base[n, 0] = nuke_avail_sum[n] / nuke_param_cnt[n]
+                self.Min_base[n, 0] = nuke_min_sum[n] / nuke_param_cnt[n]
 
         safe_divide_2d_1d(self.Cf_pfix, counts[0], self.Cf_pfix)
         safe_divide_2d_1d(self.Cf_psat, counts[1], self.Cf_psat)

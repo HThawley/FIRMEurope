@@ -16,7 +16,8 @@ All domain attributes in `StaticTensor`, `CostTensor`, `AssetTensor`, and `Opera
 | `static.N_intervals` | `t` | Number of simulation time intervals (`0 .. N_intervals - 1`) |
 | `static.N_stor` | `s` | Number of storage technology tiers (`0 .. N_stor - 1`, fixed at `4`) |
 | `static.N_hyd` | `h` | Number of dispatchable hydro tiers (`0 .. N_hyd - 1`, fixed at `2`) |
-| `static.N_peak` | `k` | Number of flexible peaking tiers (`0 .. N_peak - 1`, fixed at `4`) |
+| `static.N_baseload` | `m` | Number of dispatchable baseload tiers (`0 .. N_baseload - 1`, currently `1`: nuclear) |
+| `static.N_peak` | `k` | Number of flexible peaking tiers (`0 .. N_peak - 1`, fixed at `3`) |
 | `static.N_hvi` | `l` | Number of major interconnectors (`0 .. N_hvi - 1`) |
 | `static.N_years` | `y` | Number of modelled calendar years (`0 .. N_years - 1`) |
 
@@ -30,8 +31,8 @@ All domain attributes in `StaticTensor`, `CostTensor`, `AssetTensor`, and `Opera
 - **`Cf_<stem>[_sum]`** (`solution.static`): Exogenous dimensionless capacity factor traces `(N_intervals, N_nodes)` (`Cf_pfix`, `Cf_psat`, `Cf_offw`, `Cf_onsw`, `Cf_nuke`, `Cf_nlte`) and horizon sums `(N_nodes,)` (`Cf_pfix_sum`, ...).
 - **`Infl_<stem>`** (`solution.static`): Exogenous natural inflow energy traces in GWh/interval (`Infl_phes`, `Infl_hyd`).
 - **`Eff_<stem>[_<chg|dis>]`** (`solution.static`): Efficiency vectors (`Eff_stor_chg`, `Eff_stor_dis`, `Eff_lines`).
-- **`B_<stem>`** (`solution.static`): Annual flexible fuel budgets `B_peak (N_years, 2)` in GWh/year (`0` = biomass `k=1`, `1` = biogas `k=2`).
-- **`Avail_<stem>` / `Min_<stem>` / `Init_soc_<stem>`** (`solution.static`): Generator availability derating (`Avail_nuke`, `Avail_peak`), baseload must-run floor (`Min_nuke`), and storage/hydro initial SOC fractions (`Init_soc_stor`, `Init_soc_hyd`).
+- **`B_<stem>`** (`solution.static`): Annual flexible fuel budgets `B_peak (N_years, N_peak - 1)` in GWh/year (`0` = biomass, `1` = biogas).
+- **`Avail_<stem>` / `Min_<stem>` / `Init_soc_<stem>`** (`solution.static`): Generator availability derating (`Avail_base`, `Avail_peak`), baseload must-run floor (`Min_base`), and storage/hydro initial SOC fractions (`Init_soc_stor`, `Init_soc_hyd`).
 - **`R_<stem>_mask`** (`solution.static`): Nodal technology presence masks (`R_nuke_mask`, `R_nlte_mask`).
 - **`X_<stem>_<offset|nodes|len>`** (`solution.static`): Decision-vector (`x`) slice descriptors mapping candidate builds to nodal indices.
 - **`P_<stem>`** (`solution.static` & `solution.operations`): Nodal and transmission power time-series matrices in GW (`P_load`, `P_ror`, `P_netload_ror`, `P_netload`, `P_unbalanced`, `P_deficit`, `P_curtail`, `P_import`, `P_netflow`, `P_charge`, `P_discharge`, `P_hyd`, `P_peak`, `P_pfix`, `P_psat`, `P_offw`, `P_onsw`, `P_nuke`).
@@ -50,11 +51,12 @@ All domain attributes in `StaticTensor`, `CostTensor`, `AssetTensor`, and `Opera
 - **Hydro `h in {0..1}`**:
   - `h = 0`: Pondage hydro (`pond`) — short-duration daily/weekly buffer; dispatched before storage.
   - `h = 1`: Seasonal reservoir hydro (`hydro`) — long-duration buffer; dispatched after storage.
-- **Peak `k in {0..3}`** (ordered by dispatch merit order):
-  - `k = 0`: Flexible baseload nuclear (`nuke_flex`) — `(1 - Min_nuke) * Avail_nuke * C_nuke`, unconstrained annual fuel (must-run floor `Min_nuke * Avail_nuke * C_nuke` is subtracted in `P_netload`).
-  - `k = 1`: Biomass (`biom`) — subject to shared annual fuel budget `B_peak[y, 0]`.
-  - `k = 2`: Biogas (`biog`) — subject to shared annual fuel budget `B_peak[y, 1]`.
-  - `k = 3`: Open-cycle gas turbine (`ocgt`) — unconstrained annual fuel.
+- **Baseload `m in {0 .. N_baseload - 1}`** (ordered by dispatch merit order; currently `N_baseload = 1`, extensible to e.g. coal):
+  - `m = 0`: Nuclear (`nuke`) — must-run floor `C_base_floor = Min_base * Avail_base * C_nuke` subtracted in `P_netload`, flexible band `C_base_flex = (1 - Min_base) * Avail_base * C_nuke` dispatched via `P_base_flex` in Pass 3a/3b.
+- **Peak `k in {0..2}`** (ordered by dispatch merit order):
+  - `k = 0`: Biomass (`biom`) — subject to shared annual fuel budget `B_peak[y, 0]`.
+  - `k = 1`: Biogas (`biog`) — subject to shared annual fuel budget `B_peak[y, 1]`.
+  - `k = 2`: Open-cycle gas turbine (`ocgt`) — unconstrained annual fuel.
 
 ---
 
@@ -80,12 +82,12 @@ All domain attributes in `StaticTensor`, `CostTensor`, `AssetTensor`, and `Opera
   - `Interconnection(...)`: Greedy maximum-efficiency backward Dijkstra pathfinding over the CSR transmission graph (`_update_line_dir_state`, `_restore_unmet_fills`), accounting for counter-flow loss recovery (`1 / Eff_lines[l]`) vs co-directional losses (`Eff_lines[l]`), transitive unreachability pruning on failed searches, and paused-Dijkstra tree continuation across source-limited augmentations.
 - **[`forward_pass.py`](./src/firm_ce/tensor/forward_pass.py)**:
   - `ForwardPassRenewables`: 7-stage chronological sweep for must-run overflow floors, direct VRE surplus-to-deficit routing (`_route_and_update_unbalanced`), local storage/hydro cycling, short- and long-duration network reserve sharing, surplus export to remote storage charging headroom (`GetForwardStorageHeadroom`), and SOC accrual.
-  - `ForwardPassPeak`: Chronological 8-step merit-order dispatch (`LocalDispatchPeakTier`, `NetworkDispatchPeakTier`) across flexible nuclear (`k=0`), biomass (`k=1`), biogas (`k=2`), and OCGT (`k=3`).
+  - `ForwardPassBaseload` & `ForwardPassPeak`: Chronological merit-order dispatch for flexible baseload tiers (`m = 0..N_baseload-1`: `LocalDispatchBaseloadTier`, `NetworkDispatchBaseloadTier`) and flexible peaking tiers (`k = 0..2`: `LocalDispatchPeakTier`, `NetworkDispatchPeakTier`).
 - **[`reverse_pass.py`](./src/firm_ce/tensor/reverse_pass.py)**:
-  - `ReversePassHydro` & `ReversePassPeak`: Backward sweeps (`t = N_intervals - 1 .. 0`) to pre-charge storage ahead of deficit events using spare longer-duration storage/hydro headroom (`TrickleStorageHydro`) or spare flexible generation (`TricklePeak`, `LocalTrickleTier`, `NetworkTrickleTier`).
-  - Enforces hybrid discharge-power and future-energy-envelope caps (`UpdateRollingDeficits`), deficit-scoped `W_stor_max_future` envelope tracking (`UpdateStorageMinMaxFuture`), round-trip efficiency gross-up (`SetupPrechargePools`, `FillPrechargers`), strict duration-hierarchy intra-node storage donation (`SetupStorageDonors`), donor-starvation stall write-off (`WriteOffStalledHydroNodes`), and chronological forward reconciliation (`UpdateDynamics`).
+  - `ReversePassHydro`, `ReversePassBaseload`, & `ReversePassPeak`: Backward sweeps (`t = N_intervals - 1 .. 0`) to pre-charge storage ahead of deficit events using spare longer-duration storage/hydro headroom (`TrickleStorageHydro`), spare flexible baseload (`TrickleBaseload`, `LocalTrickleBaseloadTier`, `NetworkTrickleBaseloadTier`), or spare flexible peaking (`TricklePeak`, `LocalTrickleTier`, `NetworkTrickleTier`).
+  - Uses pre-pass CSR donor reachability BFS (`ComputeHydroDonorReachability`, `ComputeBaseloadDonorReachability`, `ComputePeakDonorReachability`) to prune unreachable nodes, enforces hybrid discharge-power and future-energy-envelope caps (`UpdateRollingDeficits`), deficit-scoped `W_stor_max_future` envelope tracking (`UpdateStorageMinMaxFuture`), round-trip efficiency gross-up (`SetupPrechargePools`, `FillPrechargers`), strict duration-hierarchy intra-node storage donation (`SetupStorageDonors`), eligible-step zero-transfer stall write-off (`UpdateEligibleStalls`), and chronological forward reconciliation (`UpdateDynamics`).
 - **[`simulation.py`](./src/firm_ce/tensor/simulation.py)**:
-  - `Simulate(solution)`: Orchestrates the 4-pass sequence (`ForwardPassRenewables` $\rightarrow$ `ReversePassHydro` + `UpdateDynamics` $\rightarrow$ `ForwardPassPeak` $\rightarrow$ `ReversePassPeak` + `UpdateDynamics`) with early-exit feasibility checks (`feasible_early_exit`) and the 90% remaining peak headroom infeasibility bound.
+  - `Simulate(solution)`: Orchestrates the 6-pass sequence (`ForwardPassRenewables` $\rightarrow$ `ReversePassHydro` + `UpdateDynamics` $\rightarrow$ `ForwardPassBaseload` $\rightarrow$ `ReversePassBaseload` + `UpdateDynamics` $\rightarrow$ `ForwardPassPeak` $\rightarrow$ `ReversePassPeak` + `UpdateDynamics`) with early-exit feasibility checks (`feasible_early_exit`) and 90% remaining headroom infeasibility pruning before both reverse baseload and reverse peak sweeps.
 
 ### 3. [`solution.py`](./src/firm_ce/tensor/solution.py)
 - **`SolutionTensor` (`@jitclass`)**: Combines `StaticTensor`, `AssetTensor`, `OperationTensor`, and `nodal_energy`.

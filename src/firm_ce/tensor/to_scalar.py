@@ -57,11 +57,11 @@ def map_tensor_to_scalar(
         elif gen.unit_type == "onsw":
             agg_cap, agg_dispatch = assets.C_onsw[n], ops.P_onsw[:, n]
         elif gen.unit_type == "biomass":
-            agg_cap, agg_dispatch = assets.C_peak[n, 1], ops.P_peak[:, n, 1]
+            agg_cap, agg_dispatch = assets.C_peak[n, 0], ops.P_peak[:, n, 0]
         elif gen.unit_type == "biogas":
-            agg_cap, agg_dispatch = assets.C_peak[n, 2], ops.P_peak[:, n, 2]
+            agg_cap, agg_dispatch = assets.C_peak[n, 1], ops.P_peak[:, n, 1]
         elif gen.unit_type == "ocgt":
-            agg_cap, agg_dispatch = assets.C_peak[n, 3], ops.P_peak[:, n, 3]
+            agg_cap, agg_dispatch = assets.C_peak[n, 2], ops.P_peak[:, n, 2]
         elif gen.unit_type in ("nuclear", "nuclear_lte", "nuclear_LTE"):
             agg_cap, agg_dispatch = assets.C_nuke[n], ops.P_nuke[:, n]
         elif gen.unit_type == "ror":
@@ -186,7 +186,6 @@ def map_tensor_to_scalar(
         node.imports_exports = ops.P_import[:, n]
 
     # Update Fuels (remaining_energy trajectory per year)
-    s = solutionTensor.static
     year_first_t = np.asarray(solution.static.year_first_t, dtype=int)
     n_intervals = int(solution.static.intervals_count)
     for fuel in solution.fleet.fuels.values():
@@ -195,9 +194,9 @@ def map_tensor_to_scalar(
         fuel_m.allocate_memory(fuel, n_intervals)
         fname = fuel.name.lower()
         if fname == "biomass":
-            peak_trace = ops.P_peak[:, :, 1].sum(axis=1)
+            peak_trace = ops.P_peak[:, :, 0].sum(axis=1)
         elif fname == "biogas":
-            peak_trace = ops.P_peak[:, :, 2].sum(axis=1)
+            peak_trace = ops.P_peak[:, :, 1].sum(axis=1)
         else:
             peak_trace = None
 

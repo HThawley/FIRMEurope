@@ -7,10 +7,13 @@ from firm_ce.tensor.dynamics import (
     UpdateLocalCharge,
 )
 from firm_ce.tensor.forward_pass import (
+    ForwardPassBaseload,
     ForwardPassPeak,
     ForwardPassRenewables,
     GetForwardStorageHeadroom,
+    LocalDispatchBaseloadTier,
     LocalDispatchPeakTier,
+    NetworkDispatchBaseloadTier,
     NetworkDispatchPeakTier,
 )
 
@@ -39,23 +42,51 @@ def test_local_and_network_dispatch_peak_tier(make_solution):
     sol = make_solution(intervals=1, nodes=2, lines=[(0, 1, 0.8, 10.0)])
     s, a, o = sol.static, sol.assets, sol.operations
 
-    # Biomass (k=1): Node 0 has 5.0 GW spare, Node 1 has 2.0 GW local capacity and 4.4 GW deficit
-    a.C_peak[0, 1] = 5.0
-    a.C_peak[1, 1] = 2.0
+    # Biomass (k=0): Node 0 has 5.0 GW spare, Node 1 has 2.0 GW local capacity and 4.4 GW deficit
+    a.C_peak[0, 0] = 5.0
+    a.C_peak[1, 0] = 2.0
     s.B_peak[0, 0] = 100.0
     ResetAnnualBudgets(sol)
 
     o.P_deficit[0, 1] = 4.4
 
-    still_has_def = LocalDispatchPeakTier(sol, 0, 1)
+    still_has_def = LocalDispatchPeakTier(sol, 0, 0)
     assert still_has_def is True
-    assert o.P_peak[0, 1, 1] == pytest.approx(2.0, abs=1e-5)
+    assert o.P_peak[0, 1, 0] == pytest.approx(2.0, abs=1e-5)
     assert o.P_deficit[0, 1] == pytest.approx(2.4, abs=1e-5)
 
-    # Network dispatch of tier 1: Node 1 needs 2.4 GW -> Node 0 must send 2.4 / 0.8 = 3.0 GW
-    NetworkDispatchPeakTier(sol, 0, 1)
-    assert o.P_peak[0, 0, 1] == pytest.approx(3.0, abs=1e-5)
+    # Network dispatch of tier 0: Node 1 needs 2.4 GW -> Node 0 must send 2.4 / 0.8 = 3.0 GW
+    NetworkDispatchPeakTier(sol, 0, 0)
+    assert o.P_peak[0, 0, 0] == pytest.approx(3.0, abs=1e-5)
     assert o.P_deficit[0, 1] == pytest.approx(0.0, abs=1e-5)
+
+
+def test_local_and_network_dispatch_baseload_tier_and_forward_pass(make_solution):
+    """Verifies LocalDispatchBaseloadTier, NetworkDispatchBaseloadTier (with line losses), and ForwardPassBaseload."""
+    sol = make_solution(intervals=2, nodes=2, lines=[(0, 1, 0.8, 10.0)])
+    a, o = sol.assets, sol.operations
+
+    # Node 0 has 5.0 GW flexible baseload (m=0); Node 1 has 2.0 GW local flexible baseload
+    a.C_base_flex[0, 0] = 5.0
+    a.C_base_flex[1, 0] = 2.0
+
+    # t=0: direct local + network tier test (Node 1 deficit = 4.4 GW -> 2.0 local + 2.4/0.8 = 3.0 from Node 0)
+    o.P_deficit[0, 1] = 4.4
+    assert bool(LocalDispatchBaseloadTier(sol, 0, 0)) is True
+    assert o.P_base_flex[0, 1, 0] == pytest.approx(2.0, abs=1e-5)
+    assert o.P_deficit[0, 1] == pytest.approx(2.4, abs=1e-5)
+
+    NetworkDispatchBaseloadTier(sol, 0, 0)
+    assert o.P_base_flex[0, 0, 0] == pytest.approx(3.0, abs=1e-5)
+    assert o.P_deficit[0, 1] == pytest.approx(0.0, abs=1e-5)
+
+    # t=1: end-to-end ForwardPassBaseload (Node 1 deficit = 3.6 GW -> 2.0 local + 1.6/0.8 = 2.0 from Node 0)
+    o.P_netload[1, 1] = 3.6
+    o.P_deficit[1, 1] = 3.6
+    ForwardPassBaseload(sol)
+    assert o.P_base_flex[1, 1, 0] == pytest.approx(2.0, abs=1e-5)
+    assert o.P_base_flex[1, 0, 0] == pytest.approx(2.0, abs=1e-5)
+    assert o.P_deficit[1, 1] == pytest.approx(0.0, abs=1e-5)
 
 
 def test_forward_pass_renewables_step_sequence(make_solution):
@@ -109,34 +140,33 @@ def test_forward_pass_renewables_step_sequence(make_solution):
 
 def test_forward_pass_peak_merit_order(make_solution):
     """
-    Verifies ForwardPassPeak dispatches in strict 8-step merit order:
-    local/net nuclear_flex (k=0) -> local/net biomass (k=1) -> local/net biogas (k=2) -> local/net OCGT (k=3).
+    Verifies ForwardPassPeak dispatches in strict 6-step merit order:
+    local biomass -> network biomass -> local biogas -> network biogas -> local OCGT -> network OCGT.
     """
     sol = make_solution(intervals=1, nodes=2, lines=[(0, 1, 1.0, 20.0)])  # eff = 1.0 for clean arithmetic
     s, a, o = sol.static, sol.assets, sol.operations
 
-    # Node 1 has a deficit of 7.5 GW; each of the 8 tiers across N1 (local) and N0 (neighbour) has 1.0 GW capacity
-    for k in range(4):
+    # Node 1 has a deficit of 5.5 GW; each of the 6 tiers across N1 (local) and N0 (neighbour) has 1.0 GW capacity
+    for k in range(3):
         a.C_peak[1, k] = 1.0  # local at Node 1
         a.C_peak[0, k] = 1.0  # neighbour at Node 0
     s.B_peak[0, 0] = 100.0
     s.B_peak[0, 1] = 100.0
     ResetAnnualBudgets(sol)
 
-    o.P_netload[0, 1] = 7.5
-    o.P_deficit[0, 1] = 7.5
+    o.P_netload[0, 1] = 5.5
+    o.P_deficit[0, 1] = 5.5
 
     ForwardPassPeak(sol)
 
-    # Steps 1..7 dispatch full 1.0 GW each; Step 8 (net OCGT at Node 0, k=3) dispatches the remaining 0.5 GW.
+    # Tiers 1..5 (local biom, net biom, local biog, net biog, local gas) dispatch full 1.0 GW each;
+    # Tier 6 (net gas at Node 0) dispatches the remaining 0.5 GW.
     assert o.P_peak[0, 1, 0] == pytest.approx(1.0, abs=1e-5)
     assert o.P_peak[0, 0, 0] == pytest.approx(1.0, abs=1e-5)
     assert o.P_peak[0, 1, 1] == pytest.approx(1.0, abs=1e-5)
     assert o.P_peak[0, 0, 1] == pytest.approx(1.0, abs=1e-5)
     assert o.P_peak[0, 1, 2] == pytest.approx(1.0, abs=1e-5)
-    assert o.P_peak[0, 0, 2] == pytest.approx(1.0, abs=1e-5)
-    assert o.P_peak[0, 1, 3] == pytest.approx(1.0, abs=1e-5)
-    assert o.P_peak[0, 0, 3] == pytest.approx(0.5, abs=1e-5)
+    assert o.P_peak[0, 0, 2] == pytest.approx(0.5, abs=1e-5)
     assert o.P_deficit[0, 1] == pytest.approx(0.0, abs=1e-5)
 
 

@@ -2,13 +2,16 @@ import pytest
 
 from firm_ce.tensor.dynamics import (
     CommitTrickle,
+    DispatchBaseload,
     DispatchPeak,
+    GetBaseloadHeadroom,
     GetHydroMinGen,
     GetLongDurSurplust,
     GetNaiveCurtailDeficit,
     GetPeakHeadroom,
     GetPhesMinGen,
     GetShortDurSurplust,
+    GetTotalBaseloadHeadroomBound,
     GetTotalPeakHeadroomBound,
     ResetAnnualBudgets,
     UpdateLocalCharge,
@@ -34,7 +37,7 @@ def test_init_mnetload(make_solution):
     a.C_psat[0], s.Cf_psat[0, 0], s.Cf_psat[1, 0] = 4.0, 0.25, 0.5     # 1.0, 2.0
     a.C_offw[0], s.Cf_offw[0, 0], s.Cf_offw[1, 0] = 3.0, 0.5, 1.0      # 1.5, 3.0
     a.C_onsw[0], s.Cf_onsw[0, 0], s.Cf_onsw[1, 0] = 2.0, 0.25, 0.5     # 0.5, 1.0
-    a.C_nuke[0], s.Avail_nuke[0], s.Min_nuke[0] = 4.0, 0.9, 0.5        # must-run floor = 1.8, 1.8
+    a.C_base_floor[0, 0] = 1.8                                         # 1.8, 1.8
 
     init_mnetload(o.P_netload, s, a)
 
@@ -287,32 +290,49 @@ def test_peak_headroom_and_fuel_budget_scaling(make_solution):
     sol = make_solution(intervals=2, nodes=1, lines=[], resolution=2.0, years=1)
     s, a, o = sol.static, sol.assets, sol.operations
 
-    # Nuclear flex (k=0): P = 3.0 GW, no budget limit
-    # Biomass (k=1): P = 5.0 GW, annual budget = 6.0 GWh (with res=2.0h, max power from budget = 3.0 GW)
-    # Biogas (k=2): P = 2.0 GW, annual budget = 10.0 GWh (max power = 2.0 GW, power-limited)
-    # OCGT (k=3): P = 4.0 GW, no budget limit
-    a.C_peak[0, 0] = 3.0
-    a.C_peak[0, 1] = 5.0
-    a.C_peak[0, 2] = 2.0
-    a.C_peak[0, 3] = 4.0
+    # Biomass (k=0): P = 5.0 GW, annual budget = 6.0 GWh (with res=2.0h, max power from budget = 3.0 GW)
+    # Biogas (k=1): P = 2.0 GW, annual budget = 10.0 GWh (max power = 2.0 GW, power-limited)
+    # OCGT (k=2): P = 4.0 GW, availability = 0.9 (max available = 3.6 GW), no budget limit
+    a.C_peak[0, 0] = 5.0
+    a.C_peak[0, 1] = 2.0
+    a.C_peak[0, 2] = 4.0
+    s.Avail_peak[0, 2] = 0.9
     s.B_peak[0, 0] = 6.0
     s.B_peak[0, 1] = 10.0
     ResetAnnualBudgets(sol)
 
     assert GetPeakHeadroom(sol, 0, 0, 0) == pytest.approx(3.0, abs=1e-5)
-    assert GetPeakHeadroom(sol, 0, 0, 1) == pytest.approx(3.0, abs=1e-5)
-    assert GetPeakHeadroom(sol, 0, 0, 2) == pytest.approx(2.0, abs=1e-5)
-    assert GetPeakHeadroom(sol, 0, 0, 3) == pytest.approx(4.0, abs=1e-5)
+    assert GetPeakHeadroom(sol, 0, 0, 1) == pytest.approx(2.0, abs=1e-5)
+    assert GetPeakHeadroom(sol, 0, 0, 2) == pytest.approx(3.6, abs=1e-5)
 
-    # Dispatch 2.0 GW of biomass (k=1) at t=0 for 2.0 hours -> consumes 4.0 GWh, leaving 2.0 GWh (1.0 GW headroom)
-    DispatchPeak(sol, 0, 0, 1, 2.0)
+    # Dispatch 2.0 GW of biomass (k=0) at t=0 for 2.0 hours -> consumes 4.0 GWh, leaving 2.0 GWh (1.0 GW headroom)
+    DispatchPeak(sol, 0, 0, 0, 2.0)
     assert o.W_rem_peak_budget[0, 0] == pytest.approx(2.0, abs=1e-5)
-    assert GetPeakHeadroom(sol, 1, 0, 1) == pytest.approx(1.0, abs=1e-5)
+    assert GetPeakHeadroom(sol, 1, 0, 0) == pytest.approx(1.0, abs=1e-5)
 
     # Total peak headroom bound across 2 intervals (res=2.0h):
-    # Nuclear flex: 3.0 GW * 2 intervals * 2.0h = 12.0 GWh
-    # Gas: 4.0 GW * 2 intervals * 2.0h = 16.0 GWh
+    # Gas: 3.6 GW * 2 intervals * 2.0h = 14.4 GWh
     # Biomass: min((5.0*2 - 2.0)*2.0 = 16.0 GWh, remaining_budget = 2.0 GWh) = 2.0 GWh
     # Biogas: min(2.0*2*2.0 = 8.0 GWh, remaining_budget = 10.0 GWh) = 8.0 GWh
-    # Total = 38.0 GWh
-    assert GetTotalPeakHeadroomBound(sol) == pytest.approx(38.0, abs=1e-5)
+    # Total = 24.4 GWh
+    assert GetTotalPeakHeadroomBound(sol) == pytest.approx(24.4, abs=1e-5)
+
+
+def test_baseload_headroom_dispatch_and_bound(make_solution):
+    """Verifies GetBaseloadHeadroom, DispatchBaseload, and GetTotalBaseloadHeadroomBound."""
+    sol = make_solution(intervals=2, nodes=2, lines=[], resolution=2.0, years=1)
+    a, o = sol.assets, sol.operations
+
+    a.C_base_flex[0, 0] = 3.0
+    a.C_base_flex[1, 0] = 2.0
+
+    assert GetBaseloadHeadroom(sol, 0, 0, 0) == pytest.approx(3.0, abs=1e-5)
+    assert GetBaseloadHeadroom(sol, 0, 1, 0) == pytest.approx(2.0, abs=1e-5)
+
+    DispatchBaseload(sol, 0, 0, 0, 1.5)
+    assert o.P_base_flex[0, 0, 0] == pytest.approx(1.5, abs=1e-5)
+    assert GetBaseloadHeadroom(sol, 0, 0, 0) == pytest.approx(1.5, abs=1e-5)
+    assert GetBaseloadHeadroom(sol, 1, 0, 0) == pytest.approx(3.0, abs=1e-5)
+
+    # Total remaining baseload energy = ((3.0 + 2.0) * 2 - 1.5) * 2.0h = 17.0 GWh
+    assert GetTotalBaseloadHeadroomBound(sol) == pytest.approx(17.0, abs=1e-5)

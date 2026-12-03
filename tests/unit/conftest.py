@@ -167,6 +167,7 @@ def build_test_solution(
     sol.operations.Soc_hyd.fill(0.0)
     sol.operations.Soc0_hyd.fill(0.0)
     sol.operations.Spill_hyd.fill(0.0)
+    sol.operations.P_base_flex.fill(0.0)
     sol.operations.P_peak.fill(0.0)
     sol.operations.W_rem_peak_budget.fill(0.0)
     sol.operations.W_rolling_deficits.fill(0.0)

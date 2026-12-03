@@ -119,10 +119,10 @@ def CalculateCost(
     # Single-pass time accumulation over intervals into nodal_energy (shape: N_nodes x 14)
     for t in range(s.N_intervals):
         for n in range(s.N_nodes):
-            E[n, 4] += o.P_peak[t, n, 0]  # Flexible nuclear (k=0), temporarily accumulated in E[n, 4]
-            E[n, 6] += o.P_peak[t, n, 1]  # Biomass (k=1)
-            E[n, 7] += o.P_peak[t, n, 2]  # Biogas (k=2)
-            E[n, 8] += o.P_peak[t, n, 3]  # OCGT (k=3)
+            E[n, 4] += o.P_base_flex[t, n, 0]  # Flexible nuclear (m=0), temporarily accumulated in E[n, 4]
+            E[n, 6] += o.P_peak[t, n, 0]  # Biomass (k=0)
+            E[n, 7] += o.P_peak[t, n, 1]  # Biogas (k=1)
+            E[n, 8] += o.P_peak[t, n, 2]  # OCGT (k=2)
             E[n, 9] += o.P_discharge[t, n, 0] + o.P_discharge[t, n, 1]  # All PHES for MGA energy space
             E[n, 10] += o.P_discharge[t, n, 2]  # B4 (s=2)
             E[n, 11] += o.P_discharge[t, n, 3]  # B2 (s=3)
@@ -139,10 +139,9 @@ def CalculateCost(
         E[n, 2] = s.Cf_offw_sum[n] * a.C_offw[n]
         E[n, 3] = s.Cf_onsw_sum[n] * a.C_onsw[n]
 
-        # Apportion total nuclear generation (must-run floor + flexible k=0) between new nuke and LTE nuke
+        # Apportion total nuclear generation (must-run floor + flexible m=0) between new nuke and LTE nuke
         if a.C_nuke[n] > npfloat(0.0):
-            nuke_floor = a.C_nuke[n] * s.Avail_nuke[n] * s.Min_nuke[n]
-            nuke_tot = npfloat(s.N_intervals) * nuke_floor + E[n, 4]
+            nuke_tot = npfloat(s.N_intervals) * a.C_base_floor[n, 0] + E[n, 4]
             nlte_share = a.C_nlte[n] / a.C_nuke[n]
             E[n, 4] = nuke_tot * (npfloat(1.0) - nlte_share)
             E[n, 5] = nuke_tot * nlte_share
@@ -164,9 +163,9 @@ def CalculateCost(
         cost += a.C_psat[n] * c.F_psat[n]
         cost += a.C_offw[n] * c.F_offw[n]
         cost += a.C_onsw[n] * c.F_onsw[n]
-        cost += a.C_peak[n, 2] * c.F_biog[n]
-        cost += a.C_peak[n, 1] * c.F_biom[n]
-        cost += a.C_peak[n, 3] * c.F_ocgt[n]
+        cost += a.C_peak[n, 1] * c.F_biog[n]
+        cost += a.C_peak[n, 0] * c.F_biom[n]
+        cost += a.C_peak[n, 2] * c.F_ocgt[n]
         cost += (a.C_nuke[n] - a.C_nlte[n]) * c.F_nuke[n]
         cost += a.C_nlte[n] * c.F_nlte[n]
         cost += p_aa * c.F_aa_phes_P[n] + e_aa * c.F_aa_phes_E[n]
@@ -287,9 +286,9 @@ def EvaluateTensorFromDetails(
         cost += a.C_psat[n] * c.F_psat[n]
         cost += a.C_offw[n] * c.F_offw[n]
         cost += a.C_onsw[n] * c.F_onsw[n]
-        cost += a.C_peak[n, 2] * c.F_biog[n]
-        cost += a.C_peak[n, 1] * c.F_biom[n]
-        cost += a.C_peak[n, 3] * c.F_ocgt[n]
+        cost += a.C_peak[n, 1] * c.F_biog[n]
+        cost += a.C_peak[n, 0] * c.F_biom[n]
+        cost += a.C_peak[n, 2] * c.F_ocgt[n]
         cost += (a.C_nuke[n] - a.C_nlte[n]) * c.F_nuke[n]
         cost += a.C_nlte[n] * c.F_nlte[n]
         cost += p_aa * c.F_aa_phes_P[n] + e_aa * c.F_aa_phes_E[n]
@@ -344,7 +343,7 @@ def prep_solution_for_postprocessing(
     o.P_nuke = np.empty((s.N_intervals, s.N_nodes), dtype=npfloat)
     for t in range(s.N_intervals):
         for n in range(s.N_nodes):
-            o.P_nuke[t, n] = a.C_nuke[n] * s.Avail_nuke[n] * s.Min_nuke[n] + o.P_peak[t, n, 0]
+            o.P_nuke[t, n] = a.C_base_floor[n, 0] + o.P_base_flex[t, n, 0]
 
     return None
 

@@ -20,7 +20,9 @@ from firm_ce.common.jit_overload import njit
 from firm_ce.common.typing import npfloat
 from firm_ce.tensor.dynamics import (
     CommitTrickle,
+    DispatchBaseload,
     DispatchPeak,
+    GetBaseloadHeadroom,
     GetPeakHeadroom,
     UpdateSOCt,
     UpdateUnbalancedt,
@@ -28,10 +30,95 @@ from firm_ce.tensor.dynamics import (
 )
 from firm_ce.tensor.interconnection import Interconnection
 
-STALL_WINDOW = 24  # daily window (intervals)
-STALL_MIN_DELTA = 0.1  # minimum 100 MW backlog reduction per window
-STALL_PATIENCE = 14  # consecutive stalled windows before write-off
-STALL_CHECKPOINT_SENTINEL = 1e18
+MAX_ELIGIBLE_STALL_STEPS = 48  # consecutive eligible non-deficit steps with zero transfer before write-off
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+def _bfs_expand_reachability(solution):
+    """Expands `W_reachable` over all lines with `C_lines[l] > TOLERANCE` using `W_path_nodes` as BFS queue."""
+    nodes = solution.static.N_nodes
+    reachable = solution.operations.W_reachable
+    queue = solution.operations.W_path_nodes
+    head = 0
+    tail = 0
+
+    for n in range(nodes):
+        if reachable[n]:
+            queue[tail] = n
+            tail += 1
+
+    while head < tail:
+        u = queue[head]
+        head += 1
+        start_e = solution.static.neigh_offsets[u]
+        end_e = solution.static.neigh_offsets[u + 1]
+        for e in range(start_e, end_e):
+            line = solution.static.neigh_lines[e]
+            if solution.assets.C_lines[line] > TOLERANCE:
+                v = solution.static.neigh_neighbors[e]
+                if not reachable[v]:
+                    reachable[v] = True
+                    queue[tail] = v
+                    tail += 1
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+def ComputeHydroDonorReachability(solution):
+    """Populates `W_reachable[n]` for nodes reachable from any hydro or storage donor via active lines."""
+    nodes = solution.static.N_nodes
+    reachable = solution.operations.W_reachable
+    reachable.fill(False)
+
+    for n in range(nodes):
+        has_donor = False
+        for h in range(solution.static.N_hyd):
+            if solution.assets.C_hyd_P[n, h] > TOLERANCE and solution.assets.C_hyd_E[n, h] > TOLERANCE:
+                has_donor = True
+                break
+        if not has_donor:
+            for s in range(solution.static.N_stor):
+                if solution.assets.C_stor_P[n, s] > TOLERANCE and solution.assets.C_stor_E[n, s] > TOLERANCE:
+                    has_donor = True
+                    break
+        reachable[n] = has_donor
+
+    _bfs_expand_reachability(solution)
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+def ComputeBaseloadDonorReachability(solution):
+    """Populates `W_reachable[n]` for nodes reachable from any flexible baseload donor (`m = 0..N_baseload-1`) via active lines."""
+    nodes = solution.static.N_nodes
+    reachable = solution.operations.W_reachable
+    reachable.fill(False)
+
+    for n in range(nodes):
+        has_donor = False
+        for m in range(solution.static.N_baseload):
+            if solution.assets.C_base_flex[n, m] > TOLERANCE:
+                has_donor = True
+                break
+        reachable[n] = has_donor
+
+    _bfs_expand_reachability(solution)
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+def ComputePeakDonorReachability(solution):
+    """Populates `W_reachable[n]` for nodes reachable from any flexible peaking donor (`k = 0..N_peak-1`) via active lines."""
+    nodes = solution.static.N_nodes
+    reachable = solution.operations.W_reachable
+    reachable.fill(False)
+
+    for n in range(nodes):
+        has_donor = False
+        for k in range(solution.static.N_peak):
+            if solution.assets.C_peak[n, k] * solution.static.Avail_peak[n, k] > TOLERANCE:
+                has_donor = True
+                break
+        reachable[n] = has_donor
+
+    _bfs_expand_reachability(solution)
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
@@ -41,8 +128,8 @@ def ReversePassHydro(solution):
     Pre-charges storage ahead of deficit events using spare longer-duration storage and hydro headroom.
     """
     solution.operations.W_rolling_deficits.fill(0.0)
+    ComputeHydroDonorReachability(solution)
     InitStallTracking(solution)
-    intervals_since_stall_check = 0
 
     t_1 = solution.static.N_intervals - 1
     InitHydroMinFuture(solution, t_1)
@@ -57,23 +144,20 @@ def ReversePassHydro(solution):
             SetupStorageDonors(solution, t)
 
             if has_fill:
+                solution.operations.W_stall_fill_init[:] = solution.operations.W_fill
                 TrickleStorageHydro(solution, t)
-
-        intervals_since_stall_check += 1
-        if intervals_since_stall_check >= STALL_WINDOW:
-            intervals_since_stall_check = 0
-            WriteOffStalledHydroNodes(solution)
+                UpdateEligibleStalls(solution)
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
-def ReversePassPeak(solution):
+def ReversePassBaseload(solution):
     """
-    Pass 4 (Backward Sweep, t = N_intervals-1 .. 0):
-    Pre-charges storage ahead of remaining deficit events using spare flexible generator headroom.
+    Pass 3b (Backward Sweep, t = N_intervals-1 .. 0):
+    Pre-charges storage ahead of remaining deficit events using spare flexible baseload tiers (`m = 0..N_baseload-1`).
     """
     solution.operations.W_rolling_deficits.fill(0.0)
+    ComputeBaseloadDonorReachability(solution)
     InitStallTracking(solution)
-    intervals_since_stall_check = 0
 
     t_1 = solution.static.N_intervals - 1
     InitStorageMinMaxFuture(solution, t_1)
@@ -83,12 +167,32 @@ def ReversePassPeak(solution):
 
         if UpdateRollingDeficits(solution, t):
             if SetupPrechargePools(solution, t):
-                TricklePeak(solution, t)
+                solution.operations.W_stall_fill_init[:] = solution.operations.W_fill
+                TrickleBaseload(solution, t)
+                UpdateEligibleStalls(solution)
 
-        intervals_since_stall_check += 1
-        if intervals_since_stall_check >= STALL_WINDOW:
-            intervals_since_stall_check = 0
-            WriteOffStalledHydroNodes(solution)
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+def ReversePassPeak(solution):
+    """
+    Pass 4b (Backward Sweep, t = N_intervals-1 .. 0):
+    Pre-charges storage ahead of remaining deficit events using spare flexible peaking tiers (`k = 0..N_peak-1`).
+    """
+    solution.operations.W_rolling_deficits.fill(0.0)
+    ComputePeakDonorReachability(solution)
+    InitStallTracking(solution)
+
+    t_1 = solution.static.N_intervals - 1
+    InitStorageMinMaxFuture(solution, t_1)
+
+    for t in range(t_1, -1, -1):
+        UpdateStorageMinMaxFuture(solution, t)
+
+        if UpdateRollingDeficits(solution, t):
+            if SetupPrechargePools(solution, t):
+                solution.operations.W_stall_fill_init[:] = solution.operations.W_fill
+                TricklePeak(solution, t)
+                UpdateEligibleStalls(solution)
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
@@ -154,6 +258,9 @@ def UpdateRollingDeficits(solution, t):
     has_rolling_def = False
 
     for n in range(nodes):
+        if not solution.operations.W_reachable[n]:
+            rolling_deficits[n] = zero
+            continue
         def_t = solution.operations.P_deficit[t, n]
         if def_t > TOLERANCE:
             unused_dis_p = zero
@@ -391,8 +498,18 @@ def TrickleStorageHydro(solution, t):  # noqa: C901
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def TrickleBaseload(solution, t):
+    """Supplies pre-charge demand `W_fill` at timestep `t` from flexible baseload tiers (`m = 0..N_baseload-1`)."""
+    for m in range(solution.static.N_baseload):
+        if not any_gt_1d(solution.operations.W_fill, TOLERANCE):
+            break
+        LocalTrickleBaseloadTier(solution, t, m)
+        NetworkTrickleBaseloadTier(solution, t, m)
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def TricklePeak(solution, t):
-    """Supplies pre-charge demand `W_fill` at timestep `t` from flexible generators in 6-step merit order."""
+    """Supplies pre-charge demand `W_fill` at timestep `t` from flexible peaking tiers (`k = 0..N_peak-1`)."""
     for k in range(solution.static.N_peak):
         if not any_gt_1d(solution.operations.W_fill, TOLERANCE):
             break
@@ -416,34 +533,38 @@ def GetReverseStorageHeadroom(solution, t, n, s):
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def InitStallTracking(solution):
-    solution.operations.W_stall_checkpoint.fill(STALL_CHECKPOINT_SENTINEL)
+    solution.operations.W_stall_fill_init.fill(0.0)
     solution.operations.W_stall_counter.fill(0)
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
-def WriteOffStalledHydroNodes(solution):
-    """Writes off (zeroes) a node's rolling deficit if donor starvation prevents progress over `STALL_PATIENCE` windows."""
+def UpdateEligibleStalls(solution):
+    """
+    Tracks consecutive eligible pre-charge steps with zero transfer per node.
+    Resets a node's stall counter on any positive transfer or cleared rolling deficit;
+    writes off `W_rolling_deficits[n]` after `MAX_ELIGIBLE_STALL_STEPS` consecutive stalled steps.
+    """
     rolling_deficits = solution.operations.W_rolling_deficits
-    checkpoint = solution.operations.W_stall_checkpoint
+    fill_init = solution.operations.W_stall_fill_init
+    fill_rem = solution.operations.W_fill
     counter = solution.operations.W_stall_counter
 
     for n in range(solution.static.N_nodes):
         if rolling_deficits[n] <= TOLERANCE:
             counter[n] = 0
-            checkpoint[n] = STALL_CHECKPOINT_SENTINEL
             continue
 
-        if rolling_deficits[n] <= checkpoint[n] - STALL_MIN_DELTA:
+        req = fill_init[n]
+        if req <= TOLERANCE:
+            continue
+
+        if req - fill_rem[n] > TOLERANCE:
             counter[n] = 0
         else:
             counter[n] += 1
-
-        checkpoint[n] = rolling_deficits[n]
-
-        if counter[n] >= STALL_PATIENCE:
-            rolling_deficits[n] = 0.0
-            counter[n] = 0
-            checkpoint[n] = STALL_CHECKPOINT_SENTINEL
+            if counter[n] >= MAX_ELIGIBLE_STALL_STEPS:
+                rolling_deficits[n] = 0.0
+                counter[n] = 0
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
@@ -456,6 +577,65 @@ def UpdateDynamics(solution):
         UpdateUnbalancedt(solution, t)
         CommitTrickle(solution, t)
         UpdateSOCt(solution, t)
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def LocalTrickleBaseloadTier(solution, t, m):
+    """Intranode pre-charging of local storage using local flexible baseload tier `m`."""
+    nodes = solution.static.N_nodes
+    node_precharge_fill = solution.operations.W_fill
+
+    for n in range(nodes):
+        if node_precharge_fill[n] > TOLERANCE:
+            avail = GetBaseloadHeadroom(solution, t, n, m)
+            transfer = min(avail, node_precharge_fill[n])
+            if transfer > TOLERANCE:
+                node_precharge_fill[n] -= transfer
+                DispatchBaseload(solution, t, n, m, transfer)
+                FillPrechargers(solution, t, n, transfer)
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def NetworkTrickleBaseloadTier(solution, t, m):
+    """Internode pre-charging of storage by transmitting spare flexible baseload tier `m` across `Interconnection`."""
+    nodes = solution.static.N_nodes
+    surplus = solution.operations.W_surplus
+    surplus_orig = solution.operations.W_surplus_orig
+    node_precharge_fill = solution.operations.W_fill
+    precharge_fill_orig = solution.operations.W_fill_orig
+
+    if not any_gt_1d(node_precharge_fill, TOLERANCE):
+        return
+
+    has_surplus = False
+    for n in range(nodes):
+        hr = GetBaseloadHeadroom(solution, t, n, m)
+        surplus[n] = hr
+        if hr > TOLERANCE:
+            has_surplus = True
+
+    if not has_surplus:
+        return
+
+    surplus_orig[:] = surplus
+    precharge_fill_orig[:] = node_precharge_fill
+
+    Interconnection(
+        solution,
+        node_precharge_fill,
+        surplus,
+        solution.operations.P_netflow[t],
+        solution.operations.P_import[t],
+    )
+
+    for n in range(nodes):
+        exports = surplus_orig[n] - surplus[n]
+        if exports > TOLERANCE:
+            DispatchBaseload(solution, t, n, m, exports)
+
+        imports = precharge_fill_orig[n] - node_precharge_fill[n]
+        if imports > TOLERANCE:
+            FillPrechargers(solution, t, n, imports)
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
@@ -488,10 +668,10 @@ def NetworkTrickleTier(solution, t, k):
 
     rem_budget_p = (
         1e18
-        if (k == 0 or k == 3)
+        if k == 2
         else max(
             0.0,
-            solution.operations.W_rem_peak_budget[solution.static.year_of_interval[t], k - 1]
+            solution.operations.W_rem_peak_budget[solution.static.year_of_interval[t], k]
             / solution.static.resolution,
         )
     )

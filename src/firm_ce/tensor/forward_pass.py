@@ -8,7 +8,9 @@ from firm_ce.common.constants import FASTMATH, BOUNDSCHECK, TOLERANCE
 from firm_ce.common.jit_overload import njit
 from firm_ce.common.typing import npfloat
 from firm_ce.tensor.dynamics import (
+    DispatchBaseload,
     DispatchPeak,
+    GetBaseloadHeadroom,
     GetLongDurSurplust,
     GetNaiveCurtailDeficit,
     GetPeakHeadroom,
@@ -94,14 +96,31 @@ def ForwardPassRenewables(solution):
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+def ForwardPassBaseload(solution):
+    """
+    Pass 3a (Chronological Forward Sweep, t = 0 .. N_intervals-1):
+    Dispatches flexible baseload tiers (`m = 0 .. N_baseload-1`, local -> network) against remaining deficits.
+    """
+    for t in range(solution.static.N_intervals):
+        if not any_gt_1d(solution.operations.P_deficit[t], TOLERANCE):
+            continue
+        for m in range(solution.static.N_baseload):
+            if not LocalDispatchBaseloadTier(solution, t, m):
+                break
+            NetworkDispatchBaseloadTier(solution, t, m)
+            if not any_gt_1d(solution.operations.P_deficit[t], TOLERANCE):
+                break
+        UpdateUnbalancedt(solution, t)
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def ForwardPassPeak(solution):
     """
-    Pass 3 (Chronological Forward Sweep, t = 0 .. N_intervals-1):
-    Dispatches flexible generators in 8-step merit order against remaining deficits:
-      k=0 (nuclear_flex): local -> network
-      k=1 (biomass)     : local -> network
-      k=2 (biogas)      : local -> network
-      k=3 (ocgt)        : local -> network
+    Pass 4a (Chronological Forward Sweep, t = 0 .. N_intervals-1):
+    Dispatches flexible peaking generators in 6-step merit order against remaining deficits:
+      k=0 (biomass): local -> network
+      k=1 (biogas) : local -> network
+      k=2 (ocgt)   : local -> network
     """
     for t in range(solution.static.N_intervals):
         if not any_gt_1d(solution.operations.P_deficit[t], TOLERANCE):
@@ -144,6 +163,54 @@ def GetForwardStorageHeadroom(solution, t, n):
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def LocalDispatchBaseloadTier(solution, t, m):
+    """Dispatches local flexible baseload capacity of tier `m` against nodal deficits; returns True if any deficit remains."""
+    nodes = solution.static.N_nodes
+    still_has_deficit = False
+    for n in range(nodes):
+        def_n = solution.operations.P_deficit[t, n]
+        if def_n > TOLERANCE:
+            avail = GetBaseloadHeadroom(solution, t, n, m)
+            dispatched = min(def_n, avail)
+            if dispatched > TOLERANCE:
+                DispatchBaseload(solution, t, n, m, dispatched)
+                def_n -= dispatched
+                solution.operations.P_deficit[t, n] = def_n
+            if def_n > TOLERANCE:
+                still_has_deficit = True
+    return still_has_deficit
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def NetworkDispatchBaseloadTier(solution, t, m):
+    """Routes spare flexible baseload capacity of tier `m` from neighbouring nodes across `Interconnection` to deficit nodes."""
+    nodes = solution.static.N_nodes
+    working_buffer = solution.operations.W_surplus
+    working_buffer_orig = solution.operations.W_surplus_orig
+
+    has_headroom = False
+    for n in range(nodes):
+        hr = GetBaseloadHeadroom(solution, t, n, m)
+        working_buffer[n] = hr
+        if hr > TOLERANCE:
+            has_headroom = True
+
+    if has_headroom:
+        working_buffer_orig[:] = working_buffer
+        Interconnection(
+            solution,
+            solution.operations.P_deficit[t],
+            working_buffer,
+            solution.operations.P_netflow[t],
+            solution.operations.P_import[t],
+        )
+        for n in range(nodes):
+            dispatched = working_buffer_orig[n] - working_buffer[n]
+            if dispatched > TOLERANCE:
+                DispatchBaseload(solution, t, n, m, dispatched)
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def LocalDispatchPeakTier(solution, t, k):
     """Dispatches local flexible capacity of tier `k` against nodal deficits; returns True if any deficit remains."""
     nodes = solution.static.N_nodes
@@ -171,10 +238,10 @@ def NetworkDispatchPeakTier(solution, t, k):
 
     rem_budget_p = (
         1e18
-        if (k == 0 or k == 3)
+        if k == 2
         else max(
             0.0,
-            solution.operations.W_rem_peak_budget[solution.static.year_of_interval[t], k - 1]
+            solution.operations.W_rem_peak_budget[solution.static.year_of_interval[t], k]
             / solution.static.resolution,
         )
     )

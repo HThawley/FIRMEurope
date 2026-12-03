@@ -378,6 +378,8 @@ def CommitTrickle(solution, t):
             if solution.operations.P_hyd[t, n, h] > max_hyd:
                 solution.operations.P_hyd[t, n, h] = max_hyd
             unbal -= solution.operations.P_hyd[t, n, h]
+        for m in range(solution.static.N_baseload):
+            unbal -= solution.operations.P_base_flex[t, n, m]
         for k in range(solution.static.N_peak):
             unbal -= solution.operations.P_peak[t, n, k]
 
@@ -433,54 +435,71 @@ def ResetAnnualBudgets(solution):
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def GetBaseloadHeadroom(solution, t, n, m):
+    """Available flexible baseload power headroom (GW) for tier `m` at `(t, n)`."""
+    return max(0.0, solution.assets.C_base_flex[n, m] - solution.operations.P_base_flex[t, n, m])
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def DispatchBaseload(solution, t, n, m, amount):
+    """Commits `amount` (GW) to flexible baseload tier `m` at `(t, n)`."""
+    solution.operations.P_base_flex[t, n, m] += amount
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+def GetTotalBaseloadHeadroomBound(solution):
+    """Sound upper bound on total remaining deliverable flexible baseload energy (GWh) across the horizon."""
+    intervals = solution.static.N_intervals
+    res = solution.static.resolution
+    total = 0.0
+    for m in range(solution.static.N_baseload):
+        rem = (solution.assets.C_base_flex[:, m].sum() * intervals - solution.operations.P_base_flex[:, :, m].sum()) * res
+        if rem > 0.0:
+            total += rem
+    return total
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def GetPeakHeadroom(solution, t, n, k):
-    """Available power headroom (GW) for flexible tier `k` at `(t, n)`, capped by annual fuel budget for `k in {1, 2}`."""
+    """Available power headroom (GW) for flexible tier `k` at `(t, n)`, capped by annual fuel budget for `k in {0, 1}`."""
     power_headroom = (
         solution.assets.C_peak[n, k] * solution.static.Avail_peak[n, k]
         - solution.operations.P_peak[t, n, k]
     )
-    if k == 0 or k == 3:
+    if k == 2:
         return max(0.0, power_headroom)
 
     year = solution.static.year_of_interval[t]
-    budget_headroom = solution.operations.W_rem_peak_budget[year, k - 1] / solution.static.resolution
+    budget_headroom = solution.operations.W_rem_peak_budget[year, k] / solution.static.resolution
     return max(0.0, min(power_headroom, budget_headroom))
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
 def DispatchPeak(solution, t, n, k, amount):
-    """Commits `amount` (GW) to flexible generator `k` and depletes the shared annual fuel budget (GWh) if `k in {1, 2}`."""
+    """Commits `amount` (GW) to flexible generator `k` and depletes the shared annual fuel budget (GWh) if `k != 2`."""
     solution.operations.P_peak[t, n, k] += amount
-    if k == 1 or k == 2:
+    if k != 2:
         year = solution.static.year_of_interval[t]
-        solution.operations.W_rem_peak_budget[year, k - 1] -= amount * solution.static.resolution
+        solution.operations.W_rem_peak_budget[year, k] -= amount * solution.static.resolution
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def GetTotalPeakHeadroomBound(solution):
-    """Sound upper bound on total remaining deliverable peak energy (GWh) across the horizon."""
+    """Sound upper bound on total remaining deliverable peaking energy (GWh) across the horizon (`k = 0..2`)."""
     intervals = solution.static.N_intervals
     res = solution.static.resolution
 
-    nuke_flex_cap = (solution.assets.C_peak[:, 0] * solution.static.Avail_peak[:, 0]).sum()
-    nuke_flex_headroom = (nuke_flex_cap * intervals - solution.operations.P_peak[:, :, 0].sum()) * res
+    gas_cap = (solution.assets.C_peak[:, 2] * solution.static.Avail_peak[:, 2]).sum()
+    gas_headroom = (gas_cap * intervals - solution.operations.P_peak[:, :, 2].sum()) * res
 
-    gas_cap = (solution.assets.C_peak[:, 3] * solution.static.Avail_peak[:, 3]).sum()
-    gas_headroom = (gas_cap * intervals - solution.operations.P_peak[:, :, 3].sum()) * res
-
-    biomass_cap = (solution.assets.C_peak[:, 1] * solution.static.Avail_peak[:, 1]).sum()
-    biomass_power = (biomass_cap * intervals - solution.operations.P_peak[:, :, 1].sum()) * res
+    biomass_cap = (solution.assets.C_peak[:, 0] * solution.static.Avail_peak[:, 0]).sum()
+    biomass_power = (biomass_cap * intervals - solution.operations.P_peak[:, :, 0].sum()) * res
     biomass_budget = solution.operations.W_rem_peak_budget[:, 0].sum()
     biomass_headroom = min(biomass_power, biomass_budget)
 
-    biogas_cap = (solution.assets.C_peak[:, 2] * solution.static.Avail_peak[:, 2]).sum()
-    biogas_power = (biogas_cap * intervals - solution.operations.P_peak[:, :, 2].sum()) * res
+    biogas_cap = (solution.assets.C_peak[:, 1] * solution.static.Avail_peak[:, 1]).sum()
+    biogas_power = (biogas_cap * intervals - solution.operations.P_peak[:, :, 1].sum()) * res
     biogas_budget = solution.operations.W_rem_peak_budget[:, 1].sum()
     biogas_headroom = min(biogas_power, biogas_budget)
 
-    return (
-        max(0.0, nuke_flex_headroom)
-        + max(0.0, gas_headroom)
-        + max(0.0, biomass_headroom)
-        + max(0.0, biogas_headroom)
-    )
+    return max(0.0, gas_headroom) + max(0.0, biomass_headroom) + max(0.0, biogas_headroom)

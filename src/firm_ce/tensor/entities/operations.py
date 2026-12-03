@@ -37,14 +37,16 @@ def init_mnetload(
     """
     for t in range(static.N_intervals):
         for n in range(static.N_nodes):
-            P_netload[t, n] = (
+            val = (
                 static.P_netload_ror[t, n]
                 - assets.C_pfix[n] * static.Cf_pfix[t, n]
                 - assets.C_psat[n] * static.Cf_psat[t, n]
                 - assets.C_offw[n] * static.Cf_offw[t, n]
                 - assets.C_onsw[n] * static.Cf_onsw[t, n]
-                - assets.C_nuke[n] * static.Avail_nuke[n] * static.Min_nuke[n]
             )
+            for m in range(static.N_baseload):
+                val -= assets.C_base_floor[n, m]
+            P_netload[t, n] = val
 
 
 if JIT_ENABLED:
@@ -72,6 +74,8 @@ if JIT_ENABLED:
         ("P_charge", nbfloat[:, :, :]),
         # (N_intervals, N_nodes, N_hyd)
         ("P_hyd", nbfloat[:, :, :]),
+        # (N_intervals, N_nodes, N_baseload)
+        ("P_base_flex", nbfloat[:, :, :]),
         # (N_intervals, N_nodes, N_peak)
         ("P_peak", nbfloat[:, :, :]),
         # -- Stored Energy & Spillage Time Series (GWh) --
@@ -102,8 +106,9 @@ if JIT_ENABLED:
         ("W_surplus_orig", nbfloat[:]),
         ("W_fill", nbfloat[:]),
         ("W_fill_orig", nbfloat[:]),
-        ("W_stall_checkpoint", nbfloat[:]),
+        ("W_stall_fill_init", nbfloat[:]),
         ("W_stall_counter", nbint[:]),
+        ("W_reachable", boolean[:]),
         # (N_nodes, N_stor) / (N_nodes, N_hyd)
         ("W_precharge_flag", boolean[:, :]),
         ("W_trickling_flag", boolean[:, :]),
@@ -136,6 +141,7 @@ class OperationTensor:
 
         self.P_netload = np.empty((intervals, nodes), dtype=npfloat)
         init_mnetload(self.P_netload, static, assets)
+        self.P_base_flex = np.zeros((intervals, nodes, static.N_baseload), dtype=npfloat)
         self.P_peak = np.zeros((intervals, nodes, static.N_peak), dtype=npfloat)
 
         self.P_unbalanced = np.empty((intervals, nodes), dtype=npfloat)
@@ -174,8 +180,9 @@ class OperationTensor:
         self.W_surplus_orig = np.empty(nodes, dtype=npfloat)
         self.W_fill = np.empty(nodes, dtype=npfloat)
         self.W_fill_orig = np.empty(nodes, dtype=npfloat)
-        self.W_stall_checkpoint = np.empty(nodes, dtype=npfloat)
+        self.W_stall_fill_init = np.empty(nodes, dtype=npfloat)
         self.W_stall_counter = np.empty(nodes, dtype=npint)
+        self.W_reachable = np.ones(nodes, dtype=np.bool_)
 
         self.W_hyd_headroom = np.empty((nodes, nhyd), dtype=npfloat)
         self.W_hyd_min_future = np.zeros((nodes, nhyd), dtype=npfloat)
@@ -187,7 +194,7 @@ class OperationTensor:
         self.W_charge_max = np.zeros((nodes, nstor), dtype=npfloat)
         self.W_discharge_max = np.zeros((nodes, nstor), dtype=npfloat)
 
-        self.W_rem_peak_budget = np.zeros((static.N_years, 2), dtype=npfloat)
+        self.W_rem_peak_budget = np.zeros((static.N_years, static.N_peak - 1), dtype=npfloat)
 
 
 if JIT_ENABLED:
@@ -214,6 +221,7 @@ def reset_operations(
     ops.P_netflow.fill(npfloat(0.0))
     ops.P_discharge.fill(npfloat(0.0))
     ops.P_charge.fill(npfloat(0.0))
+    ops.P_base_flex.fill(npfloat(0.0))
     ops.P_peak.fill(npfloat(0.0))
 
     ops.W_charge_max.fill(npfloat(0.0))
@@ -223,6 +231,7 @@ def reset_operations(
     ops.W_hyd_min_future.fill(npfloat(0.0))
     ops.W_stor_min_future.fill(npfloat(0.0))
     ops.W_stor_max_future.fill(npfloat(0.0))
+    ops.W_reachable.fill(True)
 
     ops.W_has_deficit = False
     ops.W_has_curtail = False
