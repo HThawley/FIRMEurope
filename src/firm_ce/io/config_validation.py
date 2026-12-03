@@ -282,6 +282,15 @@ def validate_generators(generators_dict, scenarios_list, scenario_fuels, scenari
             model_logger.error("'discount_rate' must be float in range [0,1]")
             flag = False
 
+        if "is_baseload" in item and not validate_bool(item["is_baseload"]):
+            model_logger.error(f"'is_baseload' for generator {item['name']} must be boolean")
+            flag = False
+
+        for bounded_frac in ["min_operating", "availability"]:
+            if bounded_frac in item and not validate_range(item[bounded_frac], 0, 1):
+                model_logger.error(f"'{bounded_frac}' for generator {item['name']} must be float in range [0,1]")
+                flag = False
+
         if float(item["min_build"]) > float(item["max_build"]):
             model_logger.error("'min_build' must be less than or equal to 'max_build'")
             flag = False
@@ -370,6 +379,10 @@ def validate_storages(storages_dict, scenarios_list, scenario_nodes, scenario_li
 
         if not validate_range(item["discount_rate"], 0, 1):
             model_logger.error(f"'{item['discount_rate']}' must be float in [0,1]")
+            flag = False
+
+        if "initial_soc" in item and not validate_range(item["initial_soc"], 0, 1):
+            model_logger.error(f"'initial_soc' for storage {item['name']} must be float in [0,1]")
             flag = False
 
         def _validate_storage(flag):

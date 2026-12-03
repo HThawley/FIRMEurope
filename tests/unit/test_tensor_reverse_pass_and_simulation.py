@@ -22,7 +22,9 @@ from firm_ce.tensor.reverse_pass import (
     UpdateStorageMinMaxFuture,
     WriteOffStalledHydroNodes,
 )
+from firm_ce.tensor.entities.operations import init_mnetload, reset_operations
 from firm_ce.tensor.simulation import Simulate
+from firm_ce.tensor.solution import CalculateCost, prep_solution_for_postprocessing
 
 
 def test_future_soc_envelope_tracking(make_solution):
@@ -146,12 +148,16 @@ def test_setup_precharge_pools_and_fill_prechargers(make_solution):
 
 def test_setup_storage_donors_intranode_and_internode(make_solution):
     """
-    Verifies SetupStorageDonors allows strictly longer-duration storage (s < s_pre)
-    to act as an intra-node donor at a deficient node, while allowing all storage
-    tiers with future energy headroom to act as inter-node donors at non-deficient nodes.
+    Verifies SetupPrechargePools + SetupStorageDonors:
+    1. SetupPrechargePools stops flagging longer-duration tiers once remaining_fill is satisfied,
+       so longer-duration tiers with charging headroom remain eligible as intra-node donors.
+    2. When multiple tiers pre-charge (e.g. s=3 and s=1 while s=2 is full), only tiers with
+       s < min_precharge_s may donate locally (preventing shorter-duration s=2 from charging s=1).
+    3. At non-deficient nodes, all storage tiers with future energy headroom can act as inter-node donors.
     """
     sol = make_solution(intervals=1, nodes=2, lines=[(0, 1, 1.0, 10.0)])
     s, a, o = sol.static, sol.assets, sol.operations
+    s.Eff_stor_chg[:] = 1.0
     s.Eff_stor_dis[:] = 1.0
 
     for n in (0, 1):
@@ -159,20 +165,31 @@ def test_setup_storage_donors_intranode_and_internode(make_solution):
             a.C_stor_P[n, tier] = 2.0
             a.C_stor_E[n, tier] = 10.0
             o.W_stor_min_future[n, tier] = 5.0
+            o.W_stor_max_future[n, tier] = 5.0  # All tiers have charging headroom!
 
-    # Node 0 has a rolling deficit and is pre-charging s=2 (bess4h)
+    # Case 1: Node 0 rolling deficit (1.0 GW) is fully absorbed by s=3 (bess2h, headroom=2.0 GW)
     o.W_rolling_deficits[0] = 1.0
-    o.W_precharge_flag[0, 2] = True
-
-    # Node 1 has no rolling deficit
     o.W_rolling_deficits[1] = 0.0
 
-    SetupStorageDonors(sol, 0)
+    assert bool(SetupPrechargePools(sol, 0)) is True
+    assert list(o.W_precharge_flag[0]) == [False, False, False, True]
 
-    # At deficient Node 0: s=0 (olphes) and s=1 (clphes) can donate (s < 2), but s=2 and s=3 cannot
-    assert list(o.W_trickling_flag[0]) == [True, True, False, False]
+    SetupStorageDonors(sol, 0)
+    # At deficient Node 0: s=0, 1, 2 can donate (s < 3) despite having charging headroom
+    assert list(o.W_trickling_flag[0]) == [True, True, True, False]
     # At non-deficient Node 1: all tiers s=0..3 can donate
     assert list(o.W_trickling_flag[1]) == [True, True, True, True]
+
+    # Case 2: Multi-tier pre-charging with a gap (s=2 is full, so s=3 and s=1 both pre-charge)
+    o.W_stor_max_future[0, 2] = 10.0  # s=2 has 0 charging headroom, but W_stor_min_future=5.0
+    o.W_rolling_deficits[0] = 3.0     # s=3 takes 2.0 GW, s=1 takes 1.0 GW
+
+    assert bool(SetupPrechargePools(sol, 0)) is True
+    assert list(o.W_precharge_flag[0]) == [False, True, False, True]
+
+    SetupStorageDonors(sol, 0)
+    # Only s=0 (s < min_precharge_s=1) may donate; s=2 must NOT donate into s=1
+    assert list(o.W_trickling_flag[0]) == [True, False, False, False]
 
 
 def test_reverse_pass_hydro_resolves_power_constrained_deficit(make_solution):
@@ -251,9 +268,9 @@ def test_local_and_network_trickle_tier_and_trickle_peak(make_solution):
     a.C_stor_E[1, 3] = 20.0
     o.W_stor_max_future[1, 3] = 0.0
 
-    # Give each of the 6 flexible tiers 1.0 GW capacity at Node 1 (local) and Node 0 (neighbour),
+    # Give biomass (k=1), biogas (k=2), and OCGT (k=3) 1.0 GW capacity at Node 1 (local) and Node 0 (neighbour),
     # except limit biomass annual fuel budget to 1.5 GWh total (so local biom uses 1.0, neighbour biom only has 0.5 budget!)
-    for k in range(3):
+    for k in (1, 2, 3):
         a.C_peak[1, k] = 1.0
         a.C_peak[0, k] = 1.0
     s.B_peak[0, 0] = 1.5   # Biomass budget = 1.5 GWh
@@ -261,33 +278,33 @@ def test_local_and_network_trickle_tier_and_trickle_peak(make_solution):
     ResetAnnualBudgets(sol)
 
     # Node 1 needs 4.6 GW of pre-charge power:
-    # 1. Local biomass (N1, k=0): dispatches 1.0 GW -> delivers 1.0 GW (rem = 3.6, biom budget left = 0.5)
-    # 2. Network biomass (N0, k=0): budget-capped to 0.5 GW -> N1 receives 0.5 * 0.8 = 0.4 GW (rem = 3.2, biom budget = 0)
-    # 3. Local biogas (N1, k=1): dispatches 1.0 GW -> delivers 1.0 GW (rem = 2.2)
-    # 4. Network biogas (N0, k=1): dispatches 1.0 GW -> N1 receives 1.0 * 0.8 = 0.8 GW (rem = 1.4)
-    # 5. Local OCGT (N1, k=2): dispatches 1.0 GW -> delivers 1.0 GW (rem = 0.4)
-    # 6. Network OCGT (N0, k=2): N1 needs 0.4 GW -> N0 dispatches 0.4 / 0.8 = 0.5 GW (rem = 0.0)
+    # 1. Local biomass (N1, k=1): dispatches 1.0 GW -> delivers 1.0 GW (rem = 3.6, biom budget left = 0.5)
+    # 2. Network biomass (N0, k=1): budget-capped to 0.5 GW -> N1 receives 0.5 * 0.8 = 0.4 GW (rem = 3.2, biom budget = 0)
+    # 3. Local biogas (N1, k=2): dispatches 1.0 GW -> delivers 1.0 GW (rem = 2.2)
+    # 4. Network biogas (N0, k=2): dispatches 1.0 GW -> N1 receives 1.0 * 0.8 = 0.8 GW (rem = 1.4)
+    # 5. Local OCGT (N1, k=3): dispatches 1.0 GW -> delivers 1.0 GW (rem = 0.4)
+    # 6. Network OCGT (N0, k=3): N1 needs 0.4 GW -> N0 dispatches 0.4 / 0.8 = 0.5 GW (rem = 0.0)
     o.W_rolling_deficits[1] = 4.6
     assert bool(SetupPrechargePools(sol, 0)) is True
     TricklePeak(sol, 0)
 
-    assert o.P_peak[0, 1, 0] == pytest.approx(1.0, abs=1e-5)
-    assert o.P_peak[0, 0, 0] == pytest.approx(0.5, abs=1e-5)
-    assert o.W_rem_peak_budget[0, 0] == pytest.approx(0.0, abs=1e-5)
     assert o.P_peak[0, 1, 1] == pytest.approx(1.0, abs=1e-5)
-    assert o.P_peak[0, 0, 1] == pytest.approx(1.0, abs=1e-5)
+    assert o.P_peak[0, 0, 1] == pytest.approx(0.5, abs=1e-5)
+    assert o.W_rem_peak_budget[0, 0] == pytest.approx(0.0, abs=1e-5)
     assert o.P_peak[0, 1, 2] == pytest.approx(1.0, abs=1e-5)
-    assert o.P_peak[0, 0, 2] == pytest.approx(0.5, abs=1e-5)
+    assert o.P_peak[0, 0, 2] == pytest.approx(1.0, abs=1e-5)
+    assert o.P_peak[0, 1, 3] == pytest.approx(1.0, abs=1e-5)
+    assert o.P_peak[0, 0, 3] == pytest.approx(0.5, abs=1e-5)
     assert o.P_charge[0, 1, 3] == pytest.approx(4.6, abs=1e-5)
     assert o.W_rolling_deficits[1] == pytest.approx(0.0, abs=1e-5)
 
     # Also verify LocalTrickleTier and NetworkTrickleTier can be invoked individually
     o.W_rolling_deficits[1] = 0.4
     SetupPrechargePools(sol, 0)
-    LocalTrickleTier(sol, 0, 2)  # N1 local gas already at 1.0 GW cap -> 0 transfer
+    LocalTrickleTier(sol, 0, 3)  # N1 local gas already at 1.0 GW cap -> 0 transfer
     assert o.W_rolling_deficits[1] == pytest.approx(0.4, abs=1e-5)
-    NetworkTrickleTier(sol, 0, 2)  # N0 gas has 0.5 GW left -> sends 0.5 * 0.8 = 0.4 GW to N1
-    assert o.P_peak[0, 0, 2] == pytest.approx(1.0, abs=1e-5)
+    NetworkTrickleTier(sol, 0, 3)  # N0 gas has 0.5 GW left -> sends 0.5 * 0.8 = 0.4 GW to N1
+    assert o.P_peak[0, 0, 3] == pytest.approx(1.0, abs=1e-5)
     assert o.W_rolling_deficits[1] == pytest.approx(0.0, abs=1e-5)
 
 
@@ -302,8 +319,8 @@ def test_reverse_pass_peak_direct_and_simulate(make_solution):
     s.Eff_stor_chg[:] = 0.8
     s.Eff_stor_dis[:] = 0.8  # rt_eff = 0.64
 
-    # Node 0 has 3.0 GW OCGT (k=2) and a 2h battery (s=3, P=2.0 GW, E=4.0 GWh, init=0.0)
-    a.C_peak[0, 2] = 3.0
+    # Node 0 has 3.0 GW OCGT (k=3) and a 2h battery (s=3, P=2.0 GW, E=4.0 GWh, init=0.0)
+    a.C_peak[0, 3] = 3.0
     a.C_stor_P[0, 3], a.C_stor_E[0, 3], o.Soc0_stor[0, 3] = 2.0, 4.0, 0.0
 
     # t=0: netload = 0.5 GW (OCGT dispatches 0.5 GW in ForwardPassPeak, leaving 2.5 GW spare)
@@ -319,7 +336,7 @@ def test_reverse_pass_peak_direct_and_simulate(make_solution):
     ReversePassPeak(sol)
     UpdateDynamics(sol)
 
-    assert o.P_peak[0, 0, 2] == pytest.approx(2.5, abs=1e-5)  # 0.5 + 2.0 pre-charge
+    assert o.P_peak[0, 0, 3] == pytest.approx(2.5, abs=1e-5)  # 0.5 + 2.0 pre-charge
     assert o.P_charge[0, 0, 3] == pytest.approx(2.0, abs=1e-5)
     assert o.P_discharge[1, 0, 3] == pytest.approx(1.28, abs=1e-5)
     assert o.P_deficit[1, 0] == pytest.approx(0.0, abs=1e-5)
@@ -330,7 +347,7 @@ def test_simulate_early_exits_and_infeasibility_bound(make_solution):
     # Case 1: Deficit exceeds 0.9 * total_peak_headroom -> rejected immediately without ReversePassPeak
     sol = make_solution(intervals=2, nodes=1, lines=[], resolution=1.0)
     a, o = sol.assets, sol.operations
-    a.C_peak[0, 2] = 1.0  # Max 1.0 GW per interval
+    a.C_peak[0, 3] = 1.0  # Max 1.0 GW per interval
     a.C_stor_P[0, 3], a.C_stor_E[0, 3] = 2.0, 4.0
     o.P_netload[0, 0] = 0.0   # 1.0 GWh spare peak headroom at t=0
     o.P_netload[1, 0] = 3.0   # After 1.0 GW peak at t=1, 2.0 GWh deficit > 0.9 * 1.0 GWh remaining headroom
@@ -380,3 +397,64 @@ def test_reverse_pass_min_future_not_inflated_and_tier_coupled_cap(make_solution
     o.P_deficit[1, 0] = 5.0
     assert bool(UpdateRollingDeficits(sol, 1)) is False
     assert o.W_rolling_deficits[0] == pytest.approx(0.0, abs=1e-5)
+
+
+def test_two_part_baseload_nuclear_and_initial_soc(make_solution):
+    """
+    Verifies Option 2b (two-part baseload nuclear: must-run floor + k=0 flexible band)
+    and configurable initial_soc (Init_soc_stor / Init_soc_hyd):
+    1. reset_operations initializes Soc0_stor and Soc0_hyd from Init_soc_stor / Init_soc_hyd.
+    2. init_mnetload subtracts the must-run floor (C_nuke * Avail_nuke * Min_nuke).
+    3. ForwardPassPeak dispatches flexible nuclear (k=0) ahead of OCGT (k=3).
+    4. CalculateCost bills total nuclear (floor + k=0) apportioned between new nuclear and LTE.
+    5. prep_solution_for_postprocessing reconstructs P_nuke = floor + P_peak[:, :, 0].
+    """
+    sol = make_solution(intervals=2, nodes=1, lines=[], resolution=1.0)
+    s, a, o = sol.static, sol.assets, sol.operations
+
+    # Configurable initial SOC: 1.0 for B2 (s=3), 0.75 for seasonal hydro (h=1)
+    s.Init_soc_stor[0, 3] = 1.0
+    s.Init_soc_hyd[0, 1] = 0.75
+    a.C_stor_E[0, 3] = 4.0
+    a.C_hyd_E[0, 1] = 8.0
+
+    # Nuclear: 10.0 GW total (8.0 new + 2.0 LTE), availability=0.95, min_operating=0.5
+    # -> must-run floor = 4.75 GW, flexible band (k=0) = 4.75 GW
+    a.C_nuke[0] = 10.0
+    a.C_nlte[0] = 2.0
+    s.Avail_nuke[0] = 0.95
+    s.Min_nuke[0] = 0.5
+    a.C_peak[0, 0] = 4.75
+    a.C_peak[0, 3] = 5.0  # OCGT
+    s.costs.V_nuke[0] = 40.0
+    s.costs.V_nlte[0] = 30.0
+    s.mean_annual_demand_mwh = 1.0
+
+    # t=0: load = 4.75 GW (met exactly by must-run floor -> 0 flex nuclear, 0 OCGT)
+    # t=1: load = 11.50 GW (4.75 floor + 4.75 flex nuclear + 2.0 OCGT)
+    s.P_netload_ror[0, 0] = 4.75
+    s.P_netload_ror[1, 0] = 11.50
+
+    reset_operations(o, s, a)
+    assert o.Soc0_stor[0, 3] == pytest.approx(4.0, abs=1e-5)
+    assert o.Soc0_hyd[0, 1] == pytest.approx(6.0, abs=1e-5)
+    assert o.P_netload[0, 0] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_netload[1, 0] == pytest.approx(6.75, abs=1e-5)
+
+    Simulate(sol)
+    assert sol.feasible is True
+    assert o.P_peak[0, 0, 0] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_peak[1, 0, 0] == pytest.approx(4.75, abs=1e-5)
+    assert o.P_peak[1, 0, 3] == pytest.approx(2.0, abs=1e-5)
+
+    CalculateCost(sol)
+    sol.evaluated = True
+    # Total nuclear = 2 * 4.75 (floor) + 4.75 (flex) = 14.25 -> 80% new (11.4), 20% LTE (2.85)
+    assert sol.nodal_energy[0, 4] == pytest.approx(11.4, abs=1e-4)
+    assert sol.nodal_energy[0, 5] == pytest.approx(2.85, abs=1e-4)
+    assert sol.nodal_energy[0, 8] == pytest.approx(2.0, abs=1e-4)
+    assert sol.total_annual_cost == pytest.approx(11.4 * 40.0 + 2.85 * 30.0, abs=1e-3)
+
+    prep_solution_for_postprocessing(sol)
+    assert o.P_nuke[0, 0] == pytest.approx(4.75, abs=1e-5)
+    assert o.P_nuke[1, 0] == pytest.approx(9.50, abs=1e-5)

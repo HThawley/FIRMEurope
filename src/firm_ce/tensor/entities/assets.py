@@ -89,17 +89,17 @@ def reset_assets(
     for i in range(static.X_biog_len):
         x_idx = static.X_biog_offset + i
         node_idx = static.X_biog_nodes[i]
-        assets.C_peak[node_idx, 1] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+        assets.C_peak[node_idx, 2] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
     for i in range(static.X_biom_len):
         x_idx = static.X_biom_offset + i
         node_idx = static.X_biom_nodes[i]
-        assets.C_peak[node_idx, 0] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+        assets.C_peak[node_idx, 1] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
     for i in range(static.X_ocgt_len):
         x_idx = static.X_ocgt_offset + i
         node_idx = static.X_ocgt_nodes[i]
-        assets.C_peak[node_idx, 2] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
+        assets.C_peak[node_idx, 3] += x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
 
     for i in range(static.X_nuke_len):
         x_idx = static.X_nuke_offset + i
@@ -112,6 +112,12 @@ def reset_assets(
         _cap = x[x_idx] * (scaler[x_idx] if rel else npfloat(1.0))
         assets.C_nuke[node_idx] += _cap
         assets.C_nlte[node_idx] += _cap
+
+    # Flexible nuclear band (k = 0): (1 - Min_nuke) * Avail_nuke * C_nuke
+    for n in range(static.N_nodes):
+        assets.C_peak[n, 0] = (
+            assets.C_nuke[n] * static.Avail_nuke[n] * (npfloat(1.0) - static.Min_nuke[n])
+        )
 
     for i in range(static.X_phes_P_len):
         x_idx = static.X_phes_P_offset + i

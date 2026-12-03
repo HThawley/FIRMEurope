@@ -38,6 +38,9 @@ def create_dynamic_copy(
         fuel_dynamic_copy,  # This does not always remain static but must be updated at the same time as everything else
         line_copy,
         generator_instance.cost,  # This remains static
+        generator_instance.is_baseload,
+        generator_instance.min_operating,
+        generator_instance.availability,
     )
     generator_copy.unit_type_idx = generator_instance.unit_type_idx
     generator_copy.data_status = generator_instance.data_status

@@ -19,7 +19,7 @@ Technology Index Axes:
 - Storage `s in {0..3}` : 0 = `olphes`, 1 = `clphes|nphes`, 2 = `bess4h`, 3 = `bess2h`
                           (longest -> shortest duration; assumed, not enforced).
 - Hydro   `h in {0..1}` : 0 = `pond` (pondage), 1 = `hydro` (seasonal reservoir).
-- Peak    `k in {0..2}` : 0 = `biom` (biomass), 1 = `biog` (biogas), 2 = `ocgt` (open-cycle gas).
+- Peak    `k in {0..3}` : 0 = `nuke_flex` (flexible baseload nuclear), 1 = `biom` (biomass), 2 = `biog` (biogas), 3 = `ocgt` (open-cycle gas).
 """
 
 import numpy as np
@@ -76,8 +76,14 @@ if JIT_ENABLED:
         ("Cf_nuke_sum", nbfloat[:]),
         # (N_intervals, N_nodes, N_hyd)
         ("Infl_hyd", nbfloat[:, :, :]),
-        # (N_years, N_peak - 1)
+        # (N_years, 2) -> 0: biomass (k=1), 1: biogas (k=2)
         ("B_peak", nbfloat[:, :]),  # annual fuel budget
+        # -- Initial SOC Fractions & Generator Availability / Must-Run Floors --
+        ("Init_soc_stor", nbfloat[:, :]),
+        ("Init_soc_hyd", nbfloat[:, :]),
+        ("Avail_nuke", nbfloat[:]),
+        ("Min_nuke", nbfloat[:]),
+        ("Avail_peak", nbfloat[:, :]),
         # -- Existing Capacity --
         # (N_nodes,)
         ("Ex_ror", nbfloat[:]),
@@ -288,9 +294,9 @@ class StaticTensor:
 
         self.N_stor = 4  # 0: olphes, 1: clphes/aa_phes/e_phes, 2: bess4h, 3: bess2h
         self.N_hyd = 2  # 0: pond, 1: hydro
-        self.N_peak = 3  # 0: biomass, 1: biogas, 2: ocgt
+        self.N_peak = 4  # 0: nuclear_flex, 1: biomass, 2: biogas, 3: ocgt
 
-        self.B_peak = np.zeros((self.N_years, self.N_peak - 1), npfloat)
+        self.B_peak = np.zeros((self.N_years, 2), npfloat)  # 0: biomass (k=1), 1: biogas (k=2)
         for fuel in fleet.fuels.values():
             if fuel.name == "biomass":
                 self.B_peak[:, 0] = fuel.annual_limit
@@ -344,6 +350,13 @@ class StaticTensor:
         self.Infl_phes = np.zeros((self.N_intervals, self.N_nodes), npfloat)
         self.Infl_hyd = np.zeros((self.N_intervals, self.N_nodes, self.N_hyd), npfloat)
 
+        self.Avail_nuke = np.ones(self.N_nodes, npfloat)
+        self.Min_nuke = np.zeros(self.N_nodes, npfloat)
+        self.Avail_peak = np.ones((self.N_nodes, self.N_peak), npfloat)
+        nuke_param_cnt = np.zeros(self.N_nodes, npint)
+        nuke_avail_sum = np.zeros(self.N_nodes, npfloat)
+        nuke_min_sum = np.zeros(self.N_nodes, npfloat)
+
         counts = np.zeros((6, self.N_nodes), npint)
         for gen in fleet.generators.values():
             n = gen.node.order
@@ -367,10 +380,27 @@ class StaticTensor:
                 self.Ex_nuke[n] += gen.initial_capacity
                 self.Cf_nuke[:, n] += gen.data
                 counts[4, n] += 1
+                nuke_avail_sum[n] += gen.availability
+                nuke_min_sum[n] += gen.min_operating
+                nuke_param_cnt[n] += 1
             elif gen.unit_type in ("nuclear_lte", "nuclear_LTE"):
                 self.R_nlte_mask[n] = True
                 self.Cf_nlte[:, n] += gen.data
                 counts[5, n] += 1
+                nuke_avail_sum[n] += gen.availability
+                nuke_min_sum[n] += gen.min_operating
+                nuke_param_cnt[n] += 1
+            elif gen.unit_type == "biomass":
+                self.Avail_peak[n, 1] = gen.availability
+            elif gen.unit_type == "biogas":
+                self.Avail_peak[n, 2] = gen.availability
+            elif gen.unit_type == "ocgt":
+                self.Avail_peak[n, 3] = gen.availability
+
+        for n in range(self.N_nodes):
+            if nuke_param_cnt[n] > 0:
+                self.Avail_nuke[n] = nuke_avail_sum[n] / nuke_param_cnt[n]
+                self.Min_nuke[n] = nuke_min_sum[n] / nuke_param_cnt[n]
 
         safe_divide_2d_1d(self.Cf_pfix, counts[0], self.Cf_pfix)
         safe_divide_2d_1d(self.Cf_psat, counts[1], self.Cf_psat)
@@ -385,30 +415,57 @@ class StaticTensor:
         self.Cf_onsw_sum = self.Cf_onsw.sum(axis=0).astype(npfloat)
         self.Cf_nuke_sum = self.Cf_nuke.sum(axis=0).astype(npfloat)
 
+        self.Init_soc_stor = np.full((self.N_nodes, self.N_stor), npfloat(0.5), dtype=npfloat)
+        self.Init_soc_hyd = np.full((self.N_nodes, self.N_hyd), npfloat(0.5), dtype=npfloat)
+        stor_soc_sum = np.zeros((self.N_nodes, self.N_stor), npfloat)
+        stor_soc_cnt = np.zeros((self.N_nodes, self.N_stor), npint)
+        hyd_soc_sum = np.zeros((self.N_nodes, self.N_hyd), npfloat)
+        hyd_soc_cnt = np.zeros((self.N_nodes, self.N_hyd), npint)
+
         for sto in fleet.storages.values():
             n = sto.node.order
             if sto.unit_type == "olphes":
                 self.Ex_stor_P[n, 0] += sto.initial_power_capacity
                 self.Ex_stor_E[n, 0] += sto.initial_energy_capacity
+                stor_soc_sum[n, 0] += sto.initial_soc
+                stor_soc_cnt[n, 0] += 1
                 if sto.inflows:
                     self.Infl_phes[:, n] += sto.data
             elif sto.unit_type in ("clphes", "aa_phes", "e_phes"):
                 self.Ex_stor_P[n, 1] += sto.initial_power_capacity
                 self.Ex_stor_E[n, 1] += sto.initial_energy_capacity
+                stor_soc_sum[n, 1] += sto.initial_soc
+                stor_soc_cnt[n, 1] += 1
             elif sto.unit_type == "bess4h":
                 self.Ex_stor_P[n, 2] += sto.initial_power_capacity
                 self.Ex_stor_E[n, 2] += sto.initial_energy_capacity
+                stor_soc_sum[n, 2] += sto.initial_soc
+                stor_soc_cnt[n, 2] += 1
             elif sto.unit_type == "bess2h":
                 self.Ex_stor_P[n, 3] += sto.initial_power_capacity
                 self.Ex_stor_E[n, 3] += sto.initial_energy_capacity
+                stor_soc_sum[n, 3] += sto.initial_soc
+                stor_soc_cnt[n, 3] += 1
             elif sto.unit_type == "pond":
                 self.Infl_hyd[:, n, 0] += sto.data
                 self.Ex_hyd_P[n, 0] += sto.initial_power_capacity
                 self.Ex_hyd_E[n, 0] += sto.initial_energy_capacity
+                hyd_soc_sum[n, 0] += sto.initial_soc
+                hyd_soc_cnt[n, 0] += 1
             elif sto.unit_type == "hydro":
                 self.Infl_hyd[:, n, 1] += sto.data
                 self.Ex_hyd_P[n, 1] += sto.initial_power_capacity
                 self.Ex_hyd_E[n, 1] += sto.initial_energy_capacity
+                hyd_soc_sum[n, 1] += sto.initial_soc
+                hyd_soc_cnt[n, 1] += 1
+
+        for n in range(self.N_nodes):
+            for s in range(self.N_stor):
+                if stor_soc_cnt[n, s] > 0:
+                    self.Init_soc_stor[n, s] = stor_soc_sum[n, s] / stor_soc_cnt[n, s]
+            for h in range(self.N_hyd):
+                if hyd_soc_cnt[n, h] > 0:
+                    self.Init_soc_hyd[n, h] = hyd_soc_sum[n, h] / hyd_soc_cnt[n, h]
 
         self.P_netload_ror = np.zeros((self.N_intervals, self.N_nodes), npfloat)
         self.P_netload_ror = (self.P_load / (1 - self.internal_loss)) - self.P_ror

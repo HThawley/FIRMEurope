@@ -107,6 +107,9 @@ if JIT_ENABLED:
         ("unit_type", unicode_type),
         ("unit_type_idx", nbintp),
         ("is_flexible", boolean),
+        ("is_baseload", boolean),
+        ("min_operating", nbfloat),
+        ("availability", nbfloat),
         ("cost", UnitCost_InstanceType),
         ("data_status", boolean),
         ("data", nbfloat[:]),
@@ -147,6 +150,9 @@ class Generator:
         fuel: Fuel_InstanceType,
         line: Line_InstanceType,
         cost: UnitCost_InstanceType,
+        is_baseload: boolean = False,
+        min_operating: nbfloat = 0.0,
+        availability: nbfloat = 1.0,
     ) -> None:
         self.object_class = "generator"
         self.static_instance = static_instance
@@ -159,6 +165,9 @@ class Generator:
         self.initial_capacity = capacity  # GW
         self.unit_type = unit_type
         self.is_flexible = is_flexible
+        self.is_baseload = is_baseload
+        self.min_operating = min_operating
+        self.availability = availability
         self.node = node
         self.fuel = fuel
         self.line = line
@@ -199,6 +208,7 @@ if JIT_ENABLED:
         ("initial_power_capacity", nbfloat),
         ("initial_energy_capacity", nbfloat),
         ("duration", nbfloat),
+        ("initial_soc", nbfloat),
         ("chargeable", boolean),
         ("inflows", boolean),
         ("charge_efficiency", nbfloat),
@@ -267,6 +277,7 @@ class Storage:
         node: Node_InstanceType,
         line: Line_InstanceType,
         cost: UnitCost_InstanceType,
+        initial_soc: nbfloat = 0.5,
     ) -> None:
         self.object_class = "storage"
         self.static_instance = static_instance
@@ -276,6 +287,7 @@ class Storage:
         self.initial_power_capacity = power_capacity  # GW
         self.duration = duration  # hours
         self.initial_energy_capacity = energy_capacity if duration == 0 else duration * power_capacity  # GWh
+        self.initial_soc = initial_soc  # unitless [0, 1]
         self.chargeable = chargeable
         self.inflows = inflows
         self.charge_efficiency = charge_efficiency  # unitless
@@ -390,7 +402,10 @@ def construct_Generator_object(
     min_build = float(generator_dict["min_build"])
     capacity = float(generator_dict["initial_capacity"])
     unit_type = str(generator_dict["unit_type"])
-    is_flexible = parse_boolean(generator_dict["is_flexible"])
+    is_flexible = parse_boolean(generator_dict.get("is_flexible", False))
+    is_baseload = parse_boolean(generator_dict.get("is_baseload", False))
+    min_operating = float(generator_dict.get("min_operating", 0.0))
+    availability = float(generator_dict.get("availability", 1.0))
 
     node = next(node for node in nodes_object_dict.values() if node.name == str(generator_dict["node"]))
 
@@ -427,6 +442,9 @@ def construct_Generator_object(
         fuel,
         line,
         cost,
+        is_baseload,
+        min_operating,
+        availability,
     )
 
 
@@ -453,6 +471,7 @@ def construct_Storage_object(
 
     charge_efficiency = float(storage_dict["charge_efficiency"])
     discharge_efficiency = float(storage_dict["discharge_efficiency"])
+    initial_soc = float(storage_dict.get("initial_soc", 0.5))
     max_build_p = float(storage_dict["max_build_p"])
     max_build_e = float(storage_dict["max_build_e"])
     min_build_p = float(storage_dict["min_build_p"])
@@ -490,6 +509,7 @@ def construct_Storage_object(
         node,
         line,
         cost,
+        initial_soc,
     )
 
 

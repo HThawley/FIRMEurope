@@ -57,14 +57,12 @@ def map_tensor_to_scalar(
         elif gen.unit_type == "onsw":
             agg_cap, agg_dispatch = assets.C_onsw[n], ops.P_onsw[:, n]
         elif gen.unit_type == "biomass":
-            agg_cap, agg_dispatch = assets.C_peak[n, 0], ops.P_peak[:, n, 0]
-        elif gen.unit_type == "biogas":
             agg_cap, agg_dispatch = assets.C_peak[n, 1], ops.P_peak[:, n, 1]
-        elif gen.unit_type == "ocgt":
+        elif gen.unit_type == "biogas":
             agg_cap, agg_dispatch = assets.C_peak[n, 2], ops.P_peak[:, n, 2]
-        elif gen.unit_type == "nuclear":
-            agg_cap, agg_dispatch = assets.C_nuke[n], ops.P_nuke[:, n]
-        elif gen.unit_type == "nuclear_lte":
+        elif gen.unit_type == "ocgt":
+            agg_cap, agg_dispatch = assets.C_peak[n, 3], ops.P_peak[:, n, 3]
+        elif gen.unit_type in ("nuclear", "nuclear_lte", "nuclear_LTE"):
             agg_cap, agg_dispatch = assets.C_nuke[n], ops.P_nuke[:, n]
         elif gen.unit_type == "ror":
             agg_cap, agg_dispatch = solutionTensor.static.Ex_ror[n], solutionTensor.static.P_ror[:, n]
@@ -83,7 +81,11 @@ def map_tensor_to_scalar(
             power_trace = gen.dispatch_power
         else:
             generator_m.update_lt_generation(gen, gen.dispatch_power, res)
-            power_trace = gen.data * gen.capacity
+            power_trace = (
+                gen.dispatch_power
+                if gen.is_baseload or gen.unit_type in ("nuclear", "nuclear_lte", "nuclear_LTE")
+                else gen.data * gen.capacity
+            )
 
         ann_build, fom, vom, fuel = get_generator_costs(gen, res, years_float)
         gen.lt_costs.annualised_build_p = ann_build * gen.capacity
@@ -193,9 +195,9 @@ def map_tensor_to_scalar(
         fuel_m.allocate_memory(fuel, n_intervals)
         fname = fuel.name.lower()
         if fname == "biomass":
-            peak_trace = ops.P_peak[:, :, 0].sum(axis=1)
-        elif fname == "biogas":
             peak_trace = ops.P_peak[:, :, 1].sum(axis=1)
+        elif fname == "biogas":
+            peak_trace = ops.P_peak[:, :, 2].sum(axis=1)
         else:
             peak_trace = None
 

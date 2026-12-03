@@ -97,10 +97,11 @@ def ForwardPassRenewables(solution):
 def ForwardPassPeak(solution):
     """
     Pass 3 (Chronological Forward Sweep, t = 0 .. N_intervals-1):
-    Dispatches flexible generators in 6-step merit order against remaining deficits:
-      k=0 (biomass): local -> network
-      k=1 (biogas) : local -> network
-      k=2 (ocgt)   : local -> network
+    Dispatches flexible generators in 8-step merit order against remaining deficits:
+      k=0 (nuclear_flex): local -> network
+      k=1 (biomass)     : local -> network
+      k=2 (biogas)      : local -> network
+      k=3 (ocgt)        : local -> network
     """
     for t in range(solution.static.N_intervals):
         if not any_gt_1d(solution.operations.P_deficit[t], TOLERANCE):
@@ -170,10 +171,10 @@ def NetworkDispatchPeakTier(solution, t, k):
 
     rem_budget_p = (
         1e18
-        if k == 2
+        if (k == 0 or k == 3)
         else max(
             0.0,
-            solution.operations.W_rem_peak_budget[solution.static.year_of_interval[t], k]
+            solution.operations.W_rem_peak_budget[solution.static.year_of_interval[t], k - 1]
             / solution.static.resolution,
         )
     )

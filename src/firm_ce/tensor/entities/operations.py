@@ -43,7 +43,7 @@ def init_mnetload(
                 - assets.C_psat[n] * static.Cf_psat[t, n]
                 - assets.C_offw[n] * static.Cf_offw[t, n]
                 - assets.C_onsw[n] * static.Cf_onsw[t, n]
-                - assets.C_nuke[n] * static.Cf_nuke[t, n]
+                - assets.C_nuke[n] * static.Avail_nuke[n] * static.Min_nuke[n]
             )
 
 
@@ -148,12 +148,12 @@ class OperationTensor:
         self.P_discharge = np.zeros((intervals, nodes, nstor), dtype=npfloat)
         self.P_charge = np.zeros((intervals, nodes, nstor), dtype=npfloat)
         self.Soc_stor = np.empty((intervals, nodes, nstor), dtype=npfloat)
-        self.Soc0_stor = npfloat(0.5) * assets.C_stor_E
+        self.Soc0_stor = static.Init_soc_stor * assets.C_stor_E
         self.Spill_phes = np.empty((intervals, nodes), dtype=npfloat)
 
         self.P_hyd = np.empty((intervals, nodes, nhyd), dtype=npfloat)
         self.Soc_hyd = np.empty((intervals, nodes, nhyd), dtype=npfloat)
-        self.Soc0_hyd = npfloat(0.5) * assets.C_hyd_E
+        self.Soc0_hyd = static.Init_soc_hyd * assets.C_hyd_E
         self.Spill_hyd = np.empty((intervals, nodes, nhyd), dtype=npfloat)
 
         self.W_has_deficit = False
@@ -187,7 +187,7 @@ class OperationTensor:
         self.W_charge_max = np.zeros((nodes, nstor), dtype=npfloat)
         self.W_discharge_max = np.zeros((nodes, nstor), dtype=npfloat)
 
-        self.W_rem_peak_budget = np.zeros((static.N_years, static.N_peak - 1), dtype=npfloat)
+        self.W_rem_peak_budget = np.zeros((static.N_years, 2), dtype=npfloat)
 
 
 if JIT_ENABLED:
@@ -207,8 +207,8 @@ def reset_operations(
     No heap allocation -- all writes go into existing arrays.
     """
     init_mnetload(ops.P_netload, static, assets)
-    ops.Soc0_stor[:] = npfloat(0.5) * assets.C_stor_E
-    ops.Soc0_hyd[:] = npfloat(0.5) * assets.C_hyd_E
+    ops.Soc0_stor[:, :] = static.Init_soc_stor * assets.C_stor_E
+    ops.Soc0_hyd[:, :] = static.Init_soc_hyd * assets.C_hyd_E
 
     ops.P_import.fill(npfloat(0.0))
     ops.P_netflow.fill(npfloat(0.0))

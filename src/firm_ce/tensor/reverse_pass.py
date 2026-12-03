@@ -204,6 +204,8 @@ def SetupPrechargePools(solution, t):
         if rolling_deficits[n] > TOLERANCE and solution.operations.P_deficit[t, n] <= TOLERANCE:
             remaining_fill = rolling_deficits[n]
             for s in range(solution.static.N_stor - 1, -1, -1):  # Shortest duration first
+                if remaining_fill <= TOLERANCE:
+                    break
                 headroom = GetReverseStorageHeadroom(solution, t, n, s)
 
                 if headroom > TOLERANCE:
@@ -226,7 +228,7 @@ def SetupStorageDonors(solution, t):
     """
     Identifies storage tiers with spare discharge power and future minimum SOC headroom (`W_stor_min_future > 0`)
     that can act as donors (`W_trickling_flag[n, s] = True`) at timestep `t`.
-    At a deficient node, only strictly longer-duration storage (`s < max_precharge_s`) may donate locally.
+    At a deficient node, only strictly longer-duration storage tiers (`s < min_precharge_s`) may donate locally.
     """
     for n in range(solution.static.N_nodes):
         for s in range(solution.static.N_stor):
@@ -234,15 +236,15 @@ def SetupStorageDonors(solution, t):
             solution.operations.W_discharge_max[n, s] = 0.0
 
         has_def = solution.operations.W_rolling_deficits[n] > TOLERANCE
-        max_precharge_s = -1
+        min_precharge_s = -1
         if has_def:
-            for s in range(solution.static.N_stor - 1, -1, -1):
+            for s in range(solution.static.N_stor):
                 if solution.operations.W_precharge_flag[n, s]:
-                    max_precharge_s = s
+                    min_precharge_s = s
                     break
 
         for s in range(solution.static.N_stor):
-            if has_def and (solution.operations.W_precharge_flag[n, s] or s >= max_precharge_s):
+            if has_def and (solution.operations.W_precharge_flag[n, s] or s >= min_precharge_s):
                 continue
             if solution.operations.P_charge[t, n, s] > TOLERANCE:
                 continue
@@ -486,10 +488,10 @@ def NetworkTrickleTier(solution, t, k):
 
     rem_budget_p = (
         1e18
-        if k == 2
+        if (k == 0 or k == 3)
         else max(
             0.0,
-            solution.operations.W_rem_peak_budget[solution.static.year_of_interval[t], k]
+            solution.operations.W_rem_peak_budget[solution.static.year_of_interval[t], k - 1]
             / solution.static.resolution,
         )
     )

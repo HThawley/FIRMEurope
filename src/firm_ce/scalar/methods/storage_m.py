@@ -42,6 +42,7 @@ def create_dynamic_copy(
         node_copy,
         line_copy,
         storage_instance.cost,  # This remains static
+        storage_instance.initial_soc,
     )
     storage_copy.unit_type_idx = storage_instance.unit_type_idx
 
@@ -157,7 +158,7 @@ def initialise_stored_energy(
     """
     if storage_instance.static_instance:
         raise_static_modification_error()
-    storage_instance.stored_energy[-1] = 0.5 * storage_instance.energy_capacity
+    storage_instance.stored_energy[-1] = storage_instance.initial_soc * storage_instance.energy_capacity
     return None
 
 

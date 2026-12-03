@@ -142,7 +142,12 @@ class Accessor:
 
     @staticmethod
     def is_baseload(asset: Any) -> bool:
-        return getattr(asset, "unit_type", None) == "baseload"
+        return bool(getattr(asset, "is_baseload", False)) or getattr(asset, "unit_type", None) in (
+            "baseload",
+            "nuclear",
+            "nuclear_lte",
+            "nuclear_LTE",
+        )
 
     @staticmethod
     def is_generator(asset: Any) -> bool:
@@ -187,59 +192,48 @@ class Accessor:
         return asset_class_to_display.get(asset_class, asset_class)
 
     # -- Unified Capacity & Build Retrieval --
-    @staticmethod
-    def _lookup_cap(asset: Any, kind: str, build: str = "total", errors: str = "raise") -> float:
+    def _lookup_cap(self, asset: Any, kind: str, build: str = "total", errors: str = "raise") -> float:
         key = (getattr(asset, "object_class", None), kind.lower(), build.lower())
         attr = _CAP_ATTR_MAP.get(key)
         if attr is not None:
-            return getattr(asset, attr)
+            return getattr(asset, attr) * self.factor
         return _handle_errors(
             errors,
             f"Asset '{getattr(asset, 'name', asset)}' ({getattr(asset, 'object_class', None)}) "
             f"does not support {build} {kind} capacity.",
         )
 
-    @classmethod
-    def get_power_capacity(cls, asset: Any, errors: str = "raise") -> float:
-        return cls._lookup_cap(asset, "power", "total", errors)
+    def get_power_capacity(self, asset: Any, errors: str = "raise") -> float:
+        return self._lookup_cap(asset, "power", "total", errors)
 
-    @classmethod
-    def get_energy_capacity(cls, asset: Any, errors: str = "raise") -> float:
-        return cls._lookup_cap(asset, "energy", "total", errors)
+    def get_energy_capacity(self, asset: Any, errors: str = "raise") -> float:
+        return self._lookup_cap(asset, "energy", "total", errors)
 
-    @classmethod
-    def get_capacity(cls, asset: Any, attribute: str, build: str = "total", errors: str = "raise") -> float:
+    def get_capacity(self, asset: Any, attribute: str, build: str = "total", errors: str = "raise") -> float:
         b_norm = {"all": "total", "none": "total", "new_build": "new", "initial": "existing"}.get(
             build.lower(), build.lower()
         )
-        return cls._lookup_cap(asset, attribute, b_norm, errors)
+        return self._lookup_cap(asset, attribute, b_norm, errors)
 
-    @classmethod
-    def get_new_build_power(cls, asset: Any, errors: str = "raise") -> float:
-        return cls._lookup_cap(asset, "power", "new", errors)
+    def get_new_build_power(self, asset: Any, errors: str = "raise") -> float:
+        return self._lookup_cap(asset, "power", "new", errors)
 
-    @classmethod
-    def get_new_build_energy(cls, asset: Any, errors: str = "raise") -> float:
-        return cls._lookup_cap(asset, "energy", "new", errors)
+    def get_new_build_energy(self, asset: Any, errors: str = "raise") -> float:
+        return self._lookup_cap(asset, "energy", "new", errors)
 
-    @classmethod
-    def get_new_build_capacity(cls, asset: Any, attribute: str, errors: str = "raise") -> float:
-        return cls._lookup_cap(asset, attribute, "new", errors)
+    def get_new_build_capacity(self, asset: Any, attribute: str, errors: str = "raise") -> float:
+        return self._lookup_cap(asset, attribute, "new", errors)
 
-    @classmethod
-    def get_existing_power_capacity(cls, asset: Any, errors: str = "raise") -> float:
-        return cls._lookup_cap(asset, "power", "existing", errors)
+    def get_existing_power_capacity(self, asset: Any, errors: str = "raise") -> float:
+        return self._lookup_cap(asset, "power", "existing", errors)
 
-    @classmethod
-    def get_existing_energy_capacity(cls, asset: Any, errors: str = "raise") -> float:
-        return cls._lookup_cap(asset, "energy", "existing", errors)
+    def get_existing_energy_capacity(self, asset: Any, errors: str = "raise") -> float:
+        return self._lookup_cap(asset, "energy", "existing", errors)
 
-    @classmethod
-    def get_existing_capacity(cls, asset: Any, attribute: str, errors: str = "raise") -> float:
-        return cls._lookup_cap(asset, attribute, "existing", errors)
+    def get_existing_capacity(self, asset: Any, attribute: str, errors: str = "raise") -> float:
+        return self._lookup_cap(asset, attribute, "existing", errors)
 
-    @classmethod
-    def get_build(cls, asset: Any, attribute: str, errors: str = "raise") -> tuple[float, float, float, float]:
+    def get_build(self, asset: Any, attribute: str, errors: str = "raise") -> tuple[float, float, float, float]:
         """Returns (existing, new_build, min_build, max_build) for 'power' or 'energy'."""
         kind = attribute.lower()
         if (getattr(asset, "object_class", None), kind, "total") not in _CAP_ATTR_MAP:
@@ -250,19 +244,17 @@ class Accessor:
                 (np.nan, np.nan, np.nan, np.nan),
             )
         return (
-            cls._lookup_cap(asset, kind, "existing", errors),
-            cls._lookup_cap(asset, kind, "new", errors),
-            cls._lookup_cap(asset, kind, "min", errors),
-            cls._lookup_cap(asset, kind, "max", errors),
+            self._lookup_cap(asset, kind, "existing", errors),
+            self._lookup_cap(asset, kind, "new", errors),
+            self._lookup_cap(asset, kind, "min", errors),
+            self._lookup_cap(asset, kind, "max", errors),
         )
 
-    @classmethod
-    def get_build_power(cls, asset: Any, errors: str = "raise") -> tuple[float, float, float, float]:
-        return cls.get_build(asset, "power", errors=errors)
+    def get_build_power(self, asset: Any, errors: str = "raise") -> tuple[float, float, float, float]:
+        return self.get_build(asset, "power", errors=errors)
 
-    @classmethod
-    def get_build_energy(cls, asset: Any, errors: str = "raise") -> tuple[float, float, float, float]:
-        return cls.get_build(asset, "energy", errors=errors)
+    def get_build_energy(self, asset: Any, errors: str = "raise") -> tuple[float, float, float, float]:
+        return self.get_build(asset, "energy", errors=errors)
 
     # -- Costs --
     @staticmethod
@@ -387,7 +379,11 @@ class Accessor:
     def _power_trace_single(self, asset: Any) -> NDArray[npfloat]:
         match asset.object_class:
             case "generator":
-                if self.is_flexible(asset):
+                if self.is_flexible(asset) or (
+                    self.is_baseload(asset)
+                    and hasattr(asset, "dispatch_power")
+                    and len(asset.dispatch_power) > 0
+                ):
                     _check_asset_has_attr(asset, "dispatch_power")
                     return asset.dispatch_power * self.factor
                 _check_asset_has_attr(asset, "data")
@@ -457,7 +453,7 @@ class Accessor:
         stored = self._storage_level_trace_single(asset)
 
         delta_e = np.empty_like(stored)
-        initial_soc = 0.5 * self.get_energy_capacity(asset) * self.factor
+        initial_soc = getattr(asset, "initial_soc", 0.5) * self.get_energy_capacity(asset)
         delta_e[0] = stored[0] - initial_soc
         delta_e[1:] = np.diff(stored)
 
