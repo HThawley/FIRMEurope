@@ -595,43 +595,43 @@ def test_two_part_baseload_nuclear_and_initial_soc(make_solution):
     a.C_hyd_E[0, 1] = 8.0
 
     # Nuclear: 10.0 GW total (8.0 new + 2.0 LTE), availability=0.95, min_operating=0.5
-    # -> must-run floor = 4.75 GW, flexible band (m=0) = 4.75 GW
+    # -> must-run floor = 5.0 GW (0.5 * 10.0), flexible band (m=0) = 4.5 GW ((0.95 - 0.5) * 10.0)
     a.C_nuke[0] = 10.0
     a.C_nlte[0] = 2.0
     s.Avail_base[0, 0] = 0.95
     s.Min_base[0, 0] = 0.5
-    a.C_base_floor[0, 0] = 4.75
-    a.C_base_flex[0, 0] = 4.75
+    a.C_base_floor[0, 0] = 5.0
+    a.C_base_flex[0, 0] = 4.5
     a.C_peak[0, 2] = 5.0  # OCGT
     s.costs.V_nuke[0] = 40.0
     s.costs.V_nlte[0] = 30.0
     s.mean_annual_demand_mwh = 1.0
 
-    # t=0: load = 4.75 GW (met exactly by must-run floor -> 0 flex nuclear, 0 OCGT)
-    # t=1: load = 11.50 GW (4.75 floor + 4.75 flex nuclear + 2.0 OCGT)
-    s.P_netload_ror[0, 0] = 4.75
+    # t=0: load = 5.0 GW (met exactly by must-run floor -> 0 flex nuclear, 0 OCGT)
+    # t=1: load = 11.50 GW (5.0 floor + 4.5 flex nuclear + 2.0 OCGT)
+    s.P_netload_ror[0, 0] = 5.0
     s.P_netload_ror[1, 0] = 11.50
 
     reset_operations(o, s, a)
     assert o.Soc0_stor[0, 3] == pytest.approx(4.0, abs=1e-5)
     assert o.Soc0_hyd[0, 1] == pytest.approx(6.0, abs=1e-5)
     assert o.P_netload[0, 0] == pytest.approx(0.0, abs=1e-5)
-    assert o.P_netload[1, 0] == pytest.approx(6.75, abs=1e-5)
+    assert o.P_netload[1, 0] == pytest.approx(6.50, abs=1e-5)
 
     Simulate(sol)
     assert sol.feasible is True
     assert o.P_base_flex[0, 0, 0] == pytest.approx(0.0, abs=1e-5)
-    assert o.P_base_flex[1, 0, 0] == pytest.approx(4.75, abs=1e-5)
+    assert o.P_base_flex[1, 0, 0] == pytest.approx(4.5, abs=1e-5)
     assert o.P_peak[1, 0, 2] == pytest.approx(2.0, abs=1e-5)
 
     CalculateCost(sol)
     sol.evaluated = True
-    # Total nuclear = 2 * 4.75 (floor) + 4.75 (flex) = 14.25 -> 80% new (11.4), 20% LTE (2.85)
-    assert sol.nodal_energy[0, 4] == pytest.approx(11.4, abs=1e-4)
-    assert sol.nodal_energy[0, 5] == pytest.approx(2.85, abs=1e-4)
+    # Total nuclear = 2 * 5.0 (floor) + 4.5 (flex) = 14.5 -> 80% new (11.6), 20% LTE (2.9)
+    assert sol.nodal_energy[0, 4] == pytest.approx(11.6, abs=1e-4)
+    assert sol.nodal_energy[0, 5] == pytest.approx(2.9, abs=1e-4)
     assert sol.nodal_energy[0, 8] == pytest.approx(2.0, abs=1e-4)
-    assert sol.total_annual_cost == pytest.approx(11.4 * 40.0 + 2.85 * 30.0, abs=1e-3)
+    assert sol.total_annual_cost == pytest.approx(11.6 * 40.0 + 2.9 * 30.0, abs=1e-3)
 
     prep_solution_for_postprocessing(sol)
-    assert o.P_nuke[0, 0] == pytest.approx(4.75, abs=1e-5)
+    assert o.P_nuke[0, 0] == pytest.approx(5.0, abs=1e-5)
     assert o.P_nuke[1, 0] == pytest.approx(9.50, abs=1e-5)
