@@ -400,6 +400,7 @@ class Scenario:
 
             print(f"Building and evaluating tensor noptima for scenario: '{self.name}'")
             solutionTensors = build_eval_and_return_solutions(xs, self.staticTensor)
+            # dict -> list
             solutionTensors = [solutionTensors[j] for j in range(len(xs))]
             for sol in solutionTensors:
                 prep_solution_for_postprocessing(sol)

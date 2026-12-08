@@ -42,6 +42,7 @@ if JIT_ENABLED:
         # -- State variables --
         ("simulated", boolean),
         ("evaluated", boolean),
+        ("prepped_for_post", boolean),
         # -- Computed Stats --
         ("estimated_deficit", nbfloat),
         ("penalties", nbfloat),
@@ -71,6 +72,7 @@ class SolutionTensor:
 
         self.simulated = False
         self.evaluated = False
+        self.prepped_for_post = False
 
         self.estimated_deficit = -1.0
         self.penalties = -1.0
@@ -331,6 +333,8 @@ def prep_solution_for_postprocessing(
 ) -> None:
     if not solution.evaluated:
         raise Exception
+    if solution.prepped_for_post:
+        return
 
     o = solution.operations
     s = solution.static
@@ -344,6 +348,8 @@ def prep_solution_for_postprocessing(
     for t in range(s.N_intervals):
         for n in range(s.N_nodes):
             o.P_nuke[t, n] = a.C_base_floor[n, 0] + o.P_base_flex[t, n, 0]
+
+    solution.prepped_for_post = True
 
     return None
 
