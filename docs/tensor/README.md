@@ -52,7 +52,7 @@ All domain attributes in `StaticTensor`, `CostTensor`, `AssetTensor`, and `Opera
   - `h = 0`: Pondage hydro (`pond`) — short-duration daily/weekly buffer; dispatched before storage.
   - `h = 1`: Seasonal reservoir hydro (`hydro`) — long-duration buffer; dispatched after storage.
 - **Baseload `m in {0 .. N_baseload - 1}`** (ordered by dispatch merit order; currently `N_baseload = 1`, extensible to e.g. coal):
-  - `m = 0`: Nuclear (`nuke`) — must-run floor `C_base_floor = Min_base * Avail_base * C_nuke` subtracted in `P_netload`, flexible band `C_base_flex = (1 - Min_base) * Avail_base * C_nuke` dispatched via `P_base_flex` in Pass 3a/3b.
+  - `m = 0`: Nuclear (`nuke`) — must-run floor `C_base_floor = min(Min_base, Avail_base) * C_nuke` subtracted in `P_netload`, flexible band `C_base_flex = max(0, Avail_base - Min_base) * C_nuke` dispatched via `P_base_flex` in Pass 2a/2b.
 - **Peak `k in {0..2}`** (ordered by dispatch merit order):
   - `k = 0`: Biomass (`biom`) — subject to shared annual fuel budget `B_peak[y, 0]`.
   - `k = 1`: Biogas (`biog`) — subject to shared annual fuel budget `B_peak[y, 1]`.

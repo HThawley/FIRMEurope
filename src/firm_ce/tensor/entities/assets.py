@@ -120,8 +120,9 @@ def reset_assets(
     # Baseload tier m = 0 (nuclear): must-run floor & flexible load-following band
     for n in range(static.N_nodes):
         avail_cap = assets.C_nuke[n] * static.Avail_base[n, 0]
-        assets.C_base_floor[n, 0] = avail_cap * static.Min_base[n, 0]
-        assets.C_base_flex[n, 0] = avail_cap * (npfloat(1.0) - static.Min_base[n, 0])
+        floor_cap = assets.C_nuke[n] * min(static.Min_base[n, 0], static.Avail_base[n, 0])
+        assets.C_base_floor[n, 0] = floor_cap
+        assets.C_base_flex[n, 0] = avail_cap - floor_cap
 
     for i in range(static.X_phes_P_len):
         x_idx = static.X_phes_P_offset + i
