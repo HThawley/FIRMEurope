@@ -100,41 +100,29 @@ def get_x(
     return xs
 
 
-def build_and_evaluate_solutions(scenario, xs, mhmga_indices=None, skip_duplicates=False):
-    if not scenario.data_status:
-        scenario.load_datafiles()
-
-    if scenario.config.type == "single_time":
-        scenario.build_and_evaluate_solution(xs)
-    elif scenario.config.type.startswith("mhmga"):
-        if skip_duplicates and len(xs) > 1:
-            opt = xs[0]
-            to_keep = [0]
-            for i in mhmga_indices:
-                if np.allclose(xs[i], opt, atol=1e-4):
-                    continue
-                to_keep.append(i)
-            mhmga_indices = to_keep
-
-        scenario.build_and_evaluate_noptima(xs[mhmga_indices], retain=True)
-    return mhmga_indices
-
-
 def load_scenario(
     scenario,
     run_mode: str,
     x_loc: str | None = None,
     x0_fallback: bool = True,
     mhmga_indices: list | None = None,
-    xs: pd.DataFrame | None = None,
-) -> None:
+    skip_duplicates: bool = False,
+    output: str = "auto",
+    xs: np.ndarray | None = None,
+):
     if not scenario.data_status:
         scenario.load_datafiles()
 
     if xs is None:
         xs = get_x(scenario, run_mode, x_loc, x0_fallback)
 
-    build_and_evaluate_solutions(scenario, xs, mhmga_indices)
+    scenario.build_and_evaluate_solutions(
+        xs,
+        retain=True,
+        output=output,
+        mhmga_indices=mhmga_indices,
+        skip_duplicates=skip_duplicates,
+    )
 
     return xs
 
@@ -156,10 +144,12 @@ def get_diverse_indices(scenario, xs, n, strategy="max-min", fitness_method="aut
 
 def validate_scenario(scenario, write: bool = True) -> None:
     print(f"Validating solution {scenario.name}")
-    if scenario.config.backend == "tensor":
+    if scenario.config.backend == "tensor" and getattr(scenario, "solutionTensor", None) is not None:
         scenario.validation = ValidationTensor(scenario.solutionTensor, scenario.solution_dir, scenario)
-    else:
+    elif getattr(scenario, "solution", None) is not None:
         scenario.validation = Validation(scenario.solution, scenario.solution_dir)
+    else:
+        raise ValueError(f"No evaluated solution or solutionTensor found on scenario '{scenario.name}'.")
 
     scenario.validation.validate(verbose=True)
     if write:
@@ -203,7 +193,7 @@ def plot_solutions(
     # --- Simulated Solution Display ---
     if scenario.config.type == "single_time":
         print(f"Generating single_time plots for '{scenario.name}'")
-        scenario.display = Display(scenario, scenario.config, solution=scenario.solution)
+        scenario.display = Display(scenario, scenario.config)
         scenario.display.set_annotation_format(lambda v: scenario.display.format_sigfigs(v, 2))
 
         scenario.display.plot_summary("system_overview_with_losses", chart_type="stacked_bar", normalize=True)
@@ -218,18 +208,19 @@ def plot_solutions(
         if mga_abs is not None:
             raise NotImplementedError("absolute threshold relaxation not implemented yet.")
 
-        if mhmga_indices is None:
-            mhmga_indices = list(range(len(scenario.noptima)))
         print(f"Generating MHMGA plots for '{scenario.name}'")
-        scenario.display = Display(scenario, scenario.config, noptima=scenario.noptima)
+        scenario.display = Display(scenario, scenario.config)
         scenario.display.set_annotation_format(lambda v: scenario.display.format_sigfigs(v, 2))
+        if mhmga_indices is None:
+            mhmga_indices = list(range(len(scenario.display.noptima)))
 
         # 1. Tier 1: Compare specific simulated MGA niche alternatives
         gen_mix_spec = scenario.display.presets["energy_balance"][0]
         scenario.display.plot_summary(gen_mix_spec, solutions=mhmga_indices, normalize=False)
-        scenario.display.plot_single_balance_bars(list(range(len(mhmga_indices))))
+        scenario.display.plot_single_balance_bars(mhmga_indices)
         scenario.display.plot_summary("system_overview_with_losses", chart_type="stacked_bar", normalize=True)
-        scenario.display.plot_summary("power_capacity", solutions=2, ref_solution=0, mode="delta", normalize=False)
+        if len(scenario.display.noptima) > 2:
+            scenario.display.plot_summary("power_capacity", solutions=2, ref_solution=0, mode="delta", normalize=False)
 
         custom_map_spec = MetricSpec(
             title="New Generation Capacity",
@@ -271,7 +262,6 @@ def plot_solutions(
 
 def plot_heatmaps(
     scenario,
-    mhmga_indices: list = None,
     mga_rel=None,
     mga_abs=None,
 ):
@@ -280,9 +270,6 @@ def plot_heatmaps(
         mga_rel += 1
     if mga_abs is not None:
         raise NotImplementedError("absolute threshold relaxation not implemented yet.")
-
-    if mhmga_indices is None:
-        mhmga_indices = list(range(len(scenario.noptima)))
 
     # Explore full historical MGA ensemble in Relative or Absolute space
     scenario.explorer = SpaceExplorer(scenario, max_relaxation=1.11, precision=3)
@@ -339,8 +326,13 @@ def plot_heatmaps(
 
 def plot_behaviours(scenario, idx: int = 0):
     # --- Operational Behaviour Traces ---
-    # Select the scalar Solution object (raising NotImplementedError if a SolutionTensor is passed)
-    active_sol = scenario.solution if scenario.config.type == "single_time" else scenario.noptima[idx]
+    if scenario.config.type == "single_time":
+        active_sol = getattr(scenario, "solution", None) or getattr(scenario, "solutionTensor", None)
+    else:
+        nopt = getattr(scenario, "noptima", None) or getattr(scenario, "noptimaTensors", None)
+        active_sol = nopt[idx] if nopt is not None else None
+    if active_sol is None:
+        raise ValueError(f"No evaluated solution found on scenario '{scenario.name}'.")
     behav = Behaviour(scenario, active_sol, units="GW")
 
     # 1. Time-of-day average behaviour (discharge vs charging) of all storages
@@ -385,7 +377,8 @@ def plot_behaviours(scenario, idx: int = 0):
     )
 
     # 5. Raw state-of-charge (storage_level in GWh) across the full horizon for rechargeable storages
-    behav_gwh = Behaviour(scenario, active_sol, units="GWh")
+    # Reuse `behav.solution` so a SolutionTensor is not converted to scalar a second time.
+    behav_gwh = Behaviour(scenario, behav.solution, units="GWh")
     behav_gwh.plot_raw_trace(
         technologies="rechargeable_storage",
         period="all",
@@ -505,7 +498,7 @@ if __name__ == "__main__":
             indices = list(range(7))
             # indices = [0]
 
-        indices = build_and_evaluate_solutions(scenario, xs=xs, mhmga_indices=indices, skip_duplicates=True)
+        scenario.build_and_evaluate_solutions(xs, mhmga_indices=indices, skip_duplicates=True)
         run_statistics(scenario, write=True)
         raise KeyboardInterrupt
 

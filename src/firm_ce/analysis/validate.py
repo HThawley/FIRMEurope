@@ -12,6 +12,7 @@ from firm_ce.tensor.solution import EvaluateTensor, SolutionTensorType, prep_sol
 
 TENSOR_STOR_NAMES = {0: "olphes", 1: "clphes_new_phes", 2: "bess4h", 3: "bess2h"}
 TENSOR_HYD_NAMES = {0: "pondage", 1: "reservoir"}
+TENSOR_BASELOAD_NAMES = {0: "nuclear_flex"}
 TENSOR_PEAK_NAMES = {0: "biomass", 1: "biogas", 2: "ocgt"}
 
 
@@ -309,6 +310,7 @@ class ValidationTensor(_BaseValidation):
         self.scenario = scenario
         if not getattr(self.solution, "evaluated", False):
             EvaluateTensor(solution)
+        if self.solution.operations.P_pfix.shape[0] != self.solution.static.N_intervals:
             prep_solution_for_postprocessing(solution)
 
     def _get_checks(self) -> dict:
@@ -380,6 +382,13 @@ class ValidationTensor(_BaseValidation):
             hname = TENSOR_HYD_NAMES.get(s, f"hyd_{s}")
             for n in range(nodes):
                 passed &= self._check_1d_trace(o.P_hyd[:, n, s], a.C_hyd_P[n, s], f"Hydro ({hname}) at {nodel[n]}")
+
+        for m in range(static.N_baseload):
+            bname = TENSOR_BASELOAD_NAMES.get(m, f"baseload_{m}")
+            for n in range(nodes):
+                passed &= self._check_1d_trace(
+                    o.P_base_flex[:, n, m], a.C_base_flex[n, m], f"Baseload ({bname}) at {nodel[n]}"
+                )
 
         for s in range(static.N_peak):
             pname = TENSOR_PEAK_NAMES.get(s, f"peak_{s}")

@@ -15,7 +15,7 @@ from firm_ce.common.constants import LEAPDAYS
 from firm_ce.common.typing import npfloat
 from firm_ce.scalar.solution import Solution, evaluate
 from firm_ce.system.scenario import Scenario
-from firm_ce.tensor.solution import EvaluateTensor, SolutionTensor, prep_solution_for_postprocessing
+from firm_ce.tensor.solution import EvaluateTensor, SolutionTensor
 from firm_ce.tensor.to_scalar import map_tensor_to_scalar
 from firm_ce.viz.style import TECH_COLORS
 
@@ -257,10 +257,9 @@ def _coerce_scalar_solution(scenario: Scenario, sol: Union[Solution, SolutionTen
     if isinstance(sol, SolutionTensor) or type(sol).__name__ == "SolutionTensor":
         if not getattr(sol, "evaluated", False):
             EvaluateTensor(sol)
-        prep_solution_for_postprocessing(sol)
         return map_tensor_to_scalar(scenario, sol)
     if isinstance(sol, np.ndarray):
-        scalar_sol, _ = scenario.build_and_evaluate_solution(sol, retain=False)
+        scalar_sol, _ = scenario.build_and_evaluate_solution(sol, retain=False, output="scalar")
         return scalar_sol
     raise TypeError(f"Unsupported solution object of type '{type(sol).__name__}'.")
 
@@ -290,17 +289,20 @@ class MGA4AllExporter:
         else:
             self.config = config
 
-        self.solutions: List[Solution] = self._resolve_solutions(solutions)
-        self.static = self.solutions[0].static
+        self.solutions: List[Union[Solution, SolutionTensor, NDArray[npfloat]]] = self._resolve_solutions(solutions)
+        self.static = self.scenario.static
         self.resolution = float(self.static.resolution)
 
         self._line_tech_names: Dict[int, str] = self._build_line_tech_name_map()
         self._time_mask, self.timesteps = self._build_timesteps()
 
+    def _get_scalar_solution(self, idx: int) -> Solution:
+        return _coerce_scalar_solution(self.scenario, self.solutions[idx])
+
     def _resolve_solutions(
         self,
         solutions: Union[Solution, SolutionTensor, Sequence[Union[Solution, SolutionTensor]]] | None,
-    ) -> List[Solution]:
+    ) -> List[Union[Solution, SolutionTensor, NDArray[npfloat]]]:
         if solutions is not None:
             if isinstance(solutions, (list, tuple)):
                 raw_list = list(solutions)
@@ -322,7 +324,7 @@ class MGA4AllExporter:
         if len(raw_list) == 0:
             raise ValueError("Empty solutions list provided to MGA4AllExporter.")
 
-        return [_coerce_scalar_solution(self.scenario, s) for s in raw_list]
+        return raw_list
 
     # --------------------------------------------------------------------------
     # 1. Calendar & Temporal Filtering / Aggregation
@@ -449,8 +451,7 @@ class MGA4AllExporter:
         while parallel corridors are disambiguated by unit_type suffix (e.g. `{A}_to_{B}_ac_ohl`,
         `{A}_to_{B}_dc_subsea`) and, if still duplicate, by an integer index.
         """
-        sol = self.solutions[0]
-        lines = list(sol.network.major_lines.values())
+        lines = list(self.scenario.network.major_lines.values())
         pair_groups: Dict[Tuple[str, str], List[object]] = {}
         for line in lines:
             from_n, to_n, _ = self._canonical_line_endpoints(line)
@@ -564,8 +565,7 @@ class MGA4AllExporter:
         Computes geographic centroids from `europe.geojson` (projected via EPSG:3035 for accuracy,
         then converted back to EPSG:4326 latitude/longitude).
         """
-        sol = self.solutions[0]
-        node_names = sorted(self._format_node_name(n.name) for n in sol.network.nodes.values())
+        node_names = sorted(self._format_node_name(n.name) for n in self.scenario.network.nodes.values())
 
         coords: Dict[str, Tuple[float, float]] = {}
         if self.config.map_path and os.path.exists(self.config.map_path):
@@ -594,7 +594,7 @@ class MGA4AllExporter:
         return pd.DataFrame(rows)
 
     def _collect_active_tech_metas(self) -> Dict[str, TechMeta]:
-        sol = self.solutions[0]
+        sol = self._get_scalar_solution(0)
         accessor = Accessor(sol, units=self.config.units)
         metas: Dict[str, TechMeta] = {}
 
@@ -651,7 +651,6 @@ class MGA4AllExporter:
         in a single evaluated `Solution`.
         """
         accessor = Accessor(sol, units=self.config.units)
-        factor = accessor.factor
         n_steps = len(self.timesteps)
         zeros = np.zeros(n_steps, dtype=npfloat)
 
@@ -690,9 +689,9 @@ class MGA4AllExporter:
             meta = self._resolve_asset_tech_meta(line)
             from_n, to_n, _, is_reversed = self._canonical_line_pair(line)
 
-            cap_total = float(accessor.get_power_capacity(line, errors="coerce")) * factor
+            cap_total = float(accessor.get_power_capacity(line, errors="coerce"))
             existing, _, min_b, _ = accessor.get_build_power(line, errors="coerce")
-            cap_min = float(existing + min_b) * factor
+            cap_min = float(existing + min_b)
 
             f_power = accessor.get_transmission_trace(line)
             if is_reversed:
@@ -726,9 +725,9 @@ class MGA4AllExporter:
             node_name = self._format_node_name(gen.node.name)
             key = _ensure_entry(node_name, meta)
 
-            cap_total = float(accessor.get_power_capacity(gen, errors="coerce")) * factor
+            cap_total = float(accessor.get_power_capacity(gen, errors="coerce"))
             existing, _, min_b, _ = accessor.get_build_power(gen, errors="coerce")
-            cap_min = float(existing + min_b) * factor
+            cap_min = float(existing + min_b)
 
             gen_power = accessor.get_generation_trace(gen)
             gen_energy = self._filter_power_trace(gen_power, to_energy=True)
@@ -743,9 +742,9 @@ class MGA4AllExporter:
             node_name = self._format_node_name(sto.node.name)
             key = _ensure_entry(node_name, meta)
 
-            cap_total = float(accessor.get_power_capacity(sto, errors="coerce")) * factor
+            cap_total = float(accessor.get_power_capacity(sto, errors="coerce"))
             existing, _, min_b, _ = accessor.get_build_power(sto, errors="coerce")
-            cap_min = float(existing + min_b) * factor
+            cap_min = float(existing + min_b)
 
             disch_power = accessor.get_discharge_trace(sto)
             chrg_power = np.abs(accessor.get_charge_trace(sto))
@@ -798,7 +797,8 @@ class MGA4AllExporter:
         `alternative,nodes,techs,carrier_in,carrier_out,capacity,capacity_min`
         """
         rows = []
-        for alt_idx, sol in enumerate(self.solutions):
+        for alt_idx in range(len(self.solutions)):
+            sol = self._get_scalar_solution(alt_idx)
             cap_records, _ = self._extract_solution_node_tech_data(sol)
             for (node_name, tech_name) in sorted(cap_records.keys()):
                 rec = cap_records[(node_name, tech_name)]
@@ -828,7 +828,7 @@ class MGA4AllExporter:
         if not (0 <= alternative < len(self.solutions)):
             raise IndexError(f"Alternative index {alternative} out of range for {len(self.solutions)} solutions.")
 
-        sol = self.solutions[alternative]
+        sol = self._get_scalar_solution(alternative)
         _, flow_records = self._extract_solution_node_tech_data(sol)
 
         sorted_keys = sorted(flow_records.keys())

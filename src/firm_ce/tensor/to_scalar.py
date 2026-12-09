@@ -11,21 +11,19 @@ from firm_ce.system.costs_common import (
     get_line_costs,
     get_storage_costs,
 )
-from firm_ce.tensor.solution import SolutionTensorType, prep_solution_for_postprocessing
+from firm_ce.tensor.solution import SolutionTensorType
 
 
 def map_tensor_to_scalar(
     scenario,
     solutionTensor: SolutionTensorType,
 ) -> Solution_InstanceType:
-    if not np.any(solutionTensor.operations.P_pfix) and not np.any(solutionTensor.operations.P_nuke):
-        if solutionTensor.evaluated:
-            prep_solution_for_postprocessing(solutionTensor)
-
+    static_t = solutionTensor.static
     assets = solutionTensor.assets
     ops = solutionTensor.operations
-    res = solutionTensor.static.resolution
-    years_float = solutionTensor.static.years_float
+    c = static_t.costs
+    res = static_t.resolution
+    years_float = static_t.years_float
 
     if scenario.config.parameterisation == "relative":
         x_abs = scenario.convert_x_to_abs(solutionTensor.x)
@@ -49,13 +47,17 @@ def map_tensor_to_scalar(
         gen.capacity = npfloat(gen.initial_capacity) + npfloat(gen.new_build)
 
         if gen.unit_type == "pv_fixed":
-            agg_cap, agg_dispatch = assets.C_pfix[n], ops.P_pfix[:, n]
+            agg_cap = assets.C_pfix[n]
+            agg_dispatch = static_t.Cf_pfix[:, n] * agg_cap
         elif gen.unit_type == "pv_track":
-            agg_cap, agg_dispatch = assets.C_psat[n], ops.P_psat[:, n]
+            agg_cap = assets.C_psat[n]
+            agg_dispatch = static_t.Cf_psat[:, n] * agg_cap
         elif gen.unit_type == "offw":
-            agg_cap, agg_dispatch = assets.C_offw[n], ops.P_offw[:, n]
+            agg_cap = assets.C_offw[n]
+            agg_dispatch = static_t.Cf_offw[:, n] * agg_cap
         elif gen.unit_type == "onsw":
-            agg_cap, agg_dispatch = assets.C_onsw[n], ops.P_onsw[:, n]
+            agg_cap = assets.C_onsw[n]
+            agg_dispatch = static_t.Cf_onsw[:, n] * agg_cap
         elif gen.unit_type == "biomass":
             agg_cap, agg_dispatch = assets.C_peak[n, 0], ops.P_peak[:, n, 0]
         elif gen.unit_type == "biogas":
@@ -63,9 +65,10 @@ def map_tensor_to_scalar(
         elif gen.unit_type == "ocgt":
             agg_cap, agg_dispatch = assets.C_peak[n, 2], ops.P_peak[:, n, 2]
         elif gen.unit_type in ("nuclear", "nuclear_lte", "nuclear_LTE"):
-            agg_cap, agg_dispatch = assets.C_nuke[n], ops.P_nuke[:, n]
+            agg_cap = assets.C_nuke[n]
+            agg_dispatch = assets.C_base_floor[n, 0] + ops.P_base_flex[:, n, 0]
         elif gen.unit_type == "ror":
-            agg_cap, agg_dispatch = solutionTensor.static.Ex_ror[n], solutionTensor.static.P_ror[:, n]
+            agg_cap, agg_dispatch = static_t.Ex_ror[n], static_t.P_ror[:, n]
         else:
             continue
 
@@ -94,7 +97,6 @@ def map_tensor_to_scalar(
         gen.lt_costs.fuel = fuel * power_trace.sum()
 
     # Update Storages
-    c = solutionTensor.static.costs
     for sto in solution.fleet.storages.values():
         n = sto.node.order
 
@@ -183,7 +185,7 @@ def map_tensor_to_scalar(
         n = node.order
         node.deficits = ops.P_deficit[:, n].copy()
         node.curtail = -ops.P_curtail[:, n].copy()
-        node.imports_exports = ops.P_import[:, n]
+        node.imports_exports = ops.P_import[:, n].copy()
 
     # Update Fuels (remaining_energy trajectory per year)
     year_first_t = np.asarray(solution.static.year_first_t, dtype=int)
@@ -214,4 +216,6 @@ def map_tensor_to_scalar(
 
     solution.evaluated = solutionTensor.evaluated
     solution.penalties = solutionTensor.penalties
+    solution.lcoe = solutionTensor.lcoe
+    solution.annual_cost = solutionTensor.total_annual_cost
     return solution

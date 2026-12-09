@@ -39,10 +39,21 @@ class Statistics:
             raise ValueError("'x' does not match 'solutionTensor.x'")
 
         if x is None and solution is None and solutionTensor is None:
-            if getattr(scenario, "solution", None) is None:
-                raise ValueError("Initialise 'scenario.solution' or provide 'x', 'solution', or 'solutionTensor'")
-            self.solution = scenario.solution
-            self.solutionTensor = getattr(scenario, "solutionTensor", None)
+            scen_sol = getattr(scenario, "solution", None)
+            scen_tensor = getattr(scenario, "solutionTensor", None)
+            if scen_sol is not None:
+                self.solution = scen_sol
+                self.solutionTensor = scen_tensor
+            elif scen_tensor is not None:
+                self.solutionTensor = scen_tensor
+                if not getattr(self.solutionTensor, "evaluated", False):
+                    self._evaluate_solutionTensor()
+                self.solution = map_tensor_to_scalar(self.scenario, self.solutionTensor)
+            else:
+                raise ValueError(
+                    "Initialise 'scenario.solution' or 'scenario.solutionTensor', "
+                    "or provide 'x', 'solution', or 'solutionTensor'."
+                )
         elif solution is not None:
             self.solution = solution
             self.solutionTensor = solutionTensor
@@ -52,9 +63,19 @@ class Statistics:
             self.solutionTensor = solutionTensor
             if not getattr(self.solutionTensor, "evaluated", False):
                 self._evaluate_solutionTensor()
-            self.solution = map_tensor_to_scalar(self.scenario, self.solutionTensor)
+            scen_sol = getattr(scenario, "solution", None)
+            if (
+                scen_sol is not None
+                and getattr(scen_sol, "evaluated", False)
+                and np.array_equal(scen_sol.x, self.solutionTensor.x)
+            ):
+                self.solution = scen_sol
+            else:
+                self.solution = map_tensor_to_scalar(self.scenario, self.solutionTensor)
         else:
-            self.solution, self.solutionTensor = scenario.build_and_evaluate_solution(x, False)
+            self.solution, self.solutionTensor = scenario.build_and_evaluate_solution(
+                x, retain=False, output="scalar"
+            )
 
         self.accessor = Accessor(self.solution, "GW")
         if solution_results_directory is None:

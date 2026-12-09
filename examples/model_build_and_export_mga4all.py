@@ -16,7 +16,7 @@ import pandas as pd
 
 from firm_ce.model import Model
 from firm_ce.common.typing import npfloat
-from firm_ce.analysis.mga4all import MGA4AllConfig, MGA4AllExporter, export_to_mga4all
+from firm_ce.analysis.mga4all import MGA4AllConfig, export_to_mga4all
 
 
 def resolve_single_solution_x(
@@ -101,24 +101,23 @@ def load_and_evaluate_solutions(
 
     if scenario.config.type == "single_time":
         x = resolve_single_solution_x(scenario, run_mode)
-        scenario.build_and_evaluate_solution(x)
+        scenario.build_and_evaluate_solutions(x)
     elif scenario.config.type.startswith("mhmga"):
         xs = resolve_mhmga_noptima_xs(scenario)
-        if mhmga_indices is not None:
-            xs = xs[mhmga_indices]
-        scenario.build_and_evaluate_noptima(xs)
+        scenario.build_and_evaluate_solutions(xs, mhmga_indices=mhmga_indices)
 
-        if deduplicate_optimum and len(scenario.noptima) > 1:
-            lcoes = [
-                n.lcoe for n in (scenario.noptimaTensors if scenario.noptimaTensors is not None else scenario.noptima)
-            ]
-            opt_lcoe = lcoes[0]
-            dup_mask = np.isclose(lcoes, opt_lcoe, rtol=1e-6)
-            # Keep the first optimum (index 0) and filter out subsequent duplicate optimum entries
-            dup_mask[0] = False
-            scenario.noptima = [n for n, dup in zip(scenario.noptima, dup_mask) if not dup]
-            if scenario.noptimaTensors is not None:
-                scenario.noptimaTensors = [n for n, dup in zip(scenario.noptimaTensors, dup_mask) if not dup]
+        if deduplicate_optimum:
+            active_list = scenario.noptimaTensors if scenario.noptimaTensors is not None else scenario.noptima
+            if active_list and len(active_list) > 1:
+                lcoes = [n.lcoe for n in active_list]
+                opt_lcoe = lcoes[0]
+                dup_mask = np.isclose(lcoes, opt_lcoe, rtol=1e-6)
+                # Keep the first optimum (index 0) and filter out subsequent duplicate optimum entries
+                dup_mask[0] = False
+                if scenario.noptima is not None:
+                    scenario.noptima = [n for n, dup in zip(scenario.noptima, dup_mask) if not dup]
+                if scenario.noptimaTensors is not None:
+                    scenario.noptimaTensors = [n for n, dup in zip(scenario.noptimaTensors, dup_mask) if not dup]
 
 
 if __name__ == "__main__":
@@ -132,7 +131,7 @@ if __name__ == "__main__":
     # - year: "last" (final year of horizon), "first", specific integer year (e.g. 2016), or "all"
     # - merge_parallel_lines: False (keep parallel transmission lines separate) or True (merge per node pair)
     export_config = MGA4AllConfig(
-        group_by="asset",
+        group_by="subtech",
         units="MW",
         year="all",
         merge_parallel_lines=False,

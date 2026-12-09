@@ -88,6 +88,10 @@ class Scenario:
         self.x0_rel = np.array([], dtype=npfloat)
 
         self.statistics = None
+        self.solution = None
+        self.solutionTensor = None
+        self.noptima = None
+        self.noptimaTensors = None
         self.assign_unit_type_idx()
         self.relative_space_constructed = False
 
@@ -353,20 +357,37 @@ class Scenario:
             **hyperparameters,
         )
 
-    def build_and_evaluate_solution(self, x, retain=True):
+    def _resolve_output_mode(self, output: str, allow_both: bool = False) -> str:
+        mode = output.lower()
+        allowed = ("auto", "scalar", "tensor", "both") if allow_both else ("auto", "scalar", "tensor")
+        if mode not in allowed:
+            raise ValueError(f"Unknown output='{output}'. Expected one of {allowed}.")
+        if mode == "auto":
+            return "tensor" if self.config.backend == "tensor" else "scalar"
+        if self.config.backend == "scalar" and mode in ("tensor", "both"):
+            raise ValueError(f"Cannot produce output='{mode}' when config.backend == 'scalar'.")
+        return mode
+
+    def build_and_evaluate_solution(self, x, retain: bool = True, output: str = "auto"):
         if not self.data_status:
             raise RuntimeError("Load data first.")
-        x = x.astype(npfloat)
+        mode = self._resolve_output_mode(output, allow_both=True)
+        x = np.asarray(x, dtype=npfloat).reshape(-1)
 
         if self.config.backend == "tensor":
-            from firm_ce.tensor.solution import EvaluateTensor, SolutionTensor, prep_solution_for_postprocessing
+            from firm_ce.tensor.solution import EvaluateTensor, SolutionTensor
             from firm_ce.tensor.to_scalar import map_tensor_to_scalar
 
             print(f"Building and evaluating tensor solution for scenario: '{self.name}'")
             solutionTensor = SolutionTensor(x, self.staticTensor)
             EvaluateTensor(solutionTensor)
-            prep_solution_for_postprocessing(solutionTensor)
-            solution = map_tensor_to_scalar(self, solutionTensor)
+            if mode in ("both", "scalar"):
+                solution = map_tensor_to_scalar(self, solutionTensor)
+            else:
+                solution = None
+            if mode == "scalar":
+                del solutionTensor
+                solutionTensor = None
 
         elif self.config.backend == "scalar":
             from firm_ce.scalar.solution import Solution, evaluate
@@ -389,46 +410,129 @@ class Scenario:
             self.solutionTensor = solutionTensor
         return solution, solutionTensor
 
-    def build_and_evaluate_noptima(self, xs, retain=True):
+    def build_and_evaluate_noptima(
+        self,
+        xs,
+        retain: bool = True,
+        output: str = "auto",
+        chunk_size: int | None = None,
+    ):
         if not self.data_status:
             raise RuntimeError("Load data first.")
-        xs = xs.astype(npfloat)
+        mode = self._resolve_output_mode(output, allow_both=False)
+        if chunk_size is not None and int(chunk_size) < 1:
+            raise ValueError(f"chunk_size must be >= 1, got {chunk_size}.")
+
+        xs = np.asarray(xs, dtype=npfloat)
+        if xs.ndim == 1:
+            xs = xs.reshape(1, -1)
 
         if self.config.backend == "tensor":
-            from firm_ce.tensor.solution import build_eval_and_return_solutions, prep_solution_for_postprocessing
+            from firm_ce.common.constants import NUM_THREADS
+            from firm_ce.tensor.solution import build_eval_and_return_solutions
             from firm_ce.tensor.to_scalar import map_tensor_to_scalar
 
-            print(f"Building and evaluating tensor noptima for scenario: '{self.name}'")
-            solutionTensors = build_eval_and_return_solutions(xs, self.staticTensor)
-            # dict -> list
-            solutionTensors = [solutionTensors[j] for j in range(len(xs))]
-            for sol in solutionTensors:
-                prep_solution_for_postprocessing(sol)
-            solutions = [map_tensor_to_scalar(self, sol) for sol in solutionTensors]
+            if mode == "scalar":
+                print(f"Building and evaluating tensor->scalar noptima for scenario: '{self.name}'")
+                step = int(chunk_size) if chunk_size is not None else max(1, int(NUM_THREADS))
+                solutions = []
+                for start in range(0, len(xs), step):
+                    xs_chunk = np.ascontiguousarray(xs[start : start + step], dtype=npfloat)
+                    chunk_dict = build_eval_and_return_solutions(xs_chunk, self.staticTensor)
+                    for j in range(len(xs_chunk)):
+                        key = npintp(j)
+                        sol_t = chunk_dict[key]
+                        solutions.append(map_tensor_to_scalar(self, sol_t))
+                        del chunk_dict[key]
+                        del sol_t
+                    del chunk_dict
+                    gc.collect()
+                solutionTensors = None
+            else:
+                print(f"Building and evaluating tensor noptima for scenario: '{self.name}'")
+                if len(xs) == 0:
+                    solutionTensors = []
+                elif chunk_size is not None:
+                    step = int(chunk_size)
+                    solutionTensors = []
+                    for start in range(0, len(xs), step):
+                        xs_chunk = np.ascontiguousarray(xs[start : start + step], dtype=npfloat)
+                        chunk_dict = build_eval_and_return_solutions(xs_chunk, self.staticTensor)
+                        solutionTensors.extend(chunk_dict[npintp(j)] for j in range(len(xs_chunk)))
+                else:
+                    sol_dict = build_eval_and_return_solutions(xs, self.staticTensor)
+                    solutionTensors = [sol_dict[npintp(j)] for j in range(len(xs))]
+                solutions = None
 
         elif self.config.backend == "scalar":
             from firm_ce.scalar.solution import build_eval_and_return_solutions
 
             print(f"Building and evaluating scalar noptima for scenario: '{self.name}'")
-            solutions = build_eval_and_return_solutions(
-                xs,
-                self.static,
-                self.fleet,
-                self.network,
-                self.config.balancing_type,
-                self.config.fixed_costs_threshold,
-            )
-            solutions = [solutions[j] for j in range(len(xs))]
+            if len(xs) == 0:
+                solutions = []
+            else:
+                sol_dict = build_eval_and_return_solutions(
+                    xs,
+                    self.static,
+                    self.fleet,
+                    self.network,
+                    self.config.balancing_type,
+                    self.config.fixed_costs_threshold,
+                )
+                solutions = [sol_dict[j] for j in range(len(xs))]
             solutionTensors = None
         else:
             raise ValueError(f"Unknown config.backend. Got: '{self.config.backend}'")
+
         if retain:
             self.noptima = solutions
             self.noptimaTensors = solutionTensors
 
-            self.solution = solutions[0]
-            self.solutionTensor = solutionTensors[0] if solutionTensors is not None else None
+            self.solution = solutions[0] if solutions else None
+            self.solutionTensor = solutionTensors[0] if solutionTensors else None
         return solutions, solutionTensors
+
+    def build_and_evaluate_solutions(
+        self,
+        xs,
+        retain: bool = True,
+        output: str = "auto",
+        mhmga_indices=None,
+        skip_duplicates: bool = False,
+        chunk_size: int | None = None,
+    ):
+        """
+        Unified entry point for building and evaluating single-time or MHMGA decision vectors
+        while retaining only a single representation (`output='auto'` -> `'tensor'` on the tensor
+        backend, `'scalar'` on the scalar backend) for downstream `analysis` and `viz` consumers.
+        """
+        if not self.data_status:
+            self.load_datafiles()
+
+        xs_arr = np.asarray(xs, dtype=npfloat)
+        if self.config.type == "single_time":
+            return self.build_and_evaluate_solution(xs_arr, retain=retain, output=output)
+
+        if self.config.type.startswith("mhmga"):
+            if xs_arr.ndim == 1:
+                xs_arr = xs_arr.reshape(1, -1)
+            indices = list(range(len(xs_arr))) if mhmga_indices is None else list(mhmga_indices)
+            if skip_duplicates and len(xs_arr) > 1 and len(indices) > 0:
+                opt = xs_arr[0]
+                to_keep = [0]
+                for idx in indices:
+                    if idx == 0 or np.allclose(xs_arr[idx], opt, atol=1e-4):
+                        continue
+                    to_keep.append(idx)
+                indices = to_keep
+            return self.build_and_evaluate_noptima(
+                xs_arr[indices],
+                retain=retain,
+                output=output,
+                chunk_size=chunk_size,
+            )
+
+        raise ValueError(f"Unknown config.type. Got: '{self.config.type}'")
 
     def get_tech_index_map(self) -> dict:
         return get_tech_index_map(self.fleet, self.network)

@@ -55,28 +55,35 @@ class Display:
         self.mhmga = self.config.type == "mhmga"
         self.style = PlotStyle()
 
-        self.noptima: List[Solution] = []
-        self.solution: Solution = None
+        self.noptima: List[object] = []
+        self.solution: object = None
 
         if self.mhmga:
+            if noptima is None:
+                noptima = getattr(scenario, "noptima", None) or getattr(scenario, "noptimaTensors", None)
             if noptima:
                 for sol in noptima:
+                    self._ensure_evaluated(sol)
                     self.noptima.append(sol)
-                    if not self.noptima[-1].evaluated:
-                        evaluate(self.noptima[-1])
             else:
                 self._read_and_evaluate_noptima()
             self.solution = self.noptima[0]
         else:
             if solution is not None:
                 self.solution = solution
+            elif getattr(scenario, "solution", None) is not None:
+                self.solution = scenario.solution
+            elif getattr(scenario, "solutionTensor", None) is not None:
+                self.solution = scenario.solutionTensor
             elif hasattr(scenario, "statistics") and scenario.statistics is not None:
                 self.solution = scenario.statistics.solution
             else:
                 self._read_and_evaluate_optimum()
-            if not self.solution.evaluated:
-                evaluate(self.solution)
+            self._ensure_evaluated(self.solution)
 
+        self._persistent_solution_ids = {id(s) for s in self.noptima if isinstance(s, Solution)}
+        if isinstance(self.solution, Solution):
+            self._persistent_solution_ids.add(id(self.solution))
         self._accessor_cache: Dict[int, Accessor] = {}
         self._load_map_data(map_path)
 
@@ -116,22 +123,44 @@ class Display:
     # Data Extraction & Aggregation Layer
     # --------------------------------------------------------------------------
 
+    @staticmethod
+    def _is_tensor_solution(sol: object) -> bool:
+        return type(sol).__name__ == "SolutionTensor" or hasattr(sol, "operations")
+
+    def _ensure_evaluated(self, sol: object) -> None:
+        if getattr(sol, "evaluated", False):
+            return
+        if self._is_tensor_solution(sol):
+            from firm_ce.tensor.solution import EvaluateTensor
+
+            EvaluateTensor(sol)
+        else:
+            evaluate(sol)
+
+    def _to_scalar_if_needed(self, sol: object) -> Solution:
+        self._ensure_evaluated(sol)
+        if self._is_tensor_solution(sol):
+            from firm_ce.tensor.to_scalar import map_tensor_to_scalar
+
+            return map_tensor_to_scalar(self.scenario, sol)
+        return sol
+
     def _get_accessor(self, solution: Solution) -> Accessor:
         sol_id = id(solution)
+        if sol_id not in self._persistent_solution_ids:
+            return Accessor(solution, "GW")
         if sol_id not in self._accessor_cache:
             self._accessor_cache[sol_id] = Accessor(solution, "GW")
         return self._accessor_cache[sol_id]
 
-    def _resolve_solution(self, idx: Union[int, Solution]) -> Solution:
-        if isinstance(idx, Solution):
-            if not idx.evaluated:
-                evaluate(idx)
-            return idx
+    def _resolve_solution(self, idx: Union[int, object]) -> Solution:
+        if not isinstance(idx, (int, np.integer)):
+            return self._to_scalar_if_needed(idx)
         if self.mhmga and self.noptima:
-            return self.noptima[idx]
-        if idx != 0:
+            return self._to_scalar_if_needed(self.noptima[int(idx)])
+        if int(idx) != 0:
             raise ValueError(f"Solution index {idx} requested, but mhmga is False.")
-        return self.solution
+        return self._to_scalar_if_needed(self.solution)
 
     def _resolve_map_spec(self, spec: Union[MetricSpec, str, None]) -> MetricSpec | None:
         if spec is None or isinstance(spec, MetricSpec):
@@ -404,12 +433,12 @@ class Display:
                             default=1.0,
                         )
                         global_max_delta = max(global_max_delta, panel_max)
-                    panel_payloads.append(("delta", sol_idx, target_sol, delta_data))
+                    panel_payloads.append(("delta", sol_idx, delta_data))
                 else:
                     if max_scale is None:
                         panel_max = max((sum(d.values()) for d in target_node_data.values()), default=1.0)
                         global_max_abs = max(global_max_abs, panel_max)
-                    panel_payloads.append(("abs", sol_idx, target_sol, target_node_data))
+                    panel_payloads.append(("abs", sol_idx, target_node_data))
 
             global_max_abs = global_max_abs or 1.0
             global_max_delta = global_max_delta or 1.0
@@ -419,7 +448,7 @@ class Display:
                     axis.set_visible(False)
                     continue
 
-                p_type, sol_idx, target_sol, node_data = panel_payloads[i]
+                p_type, sol_idx, node_data = panel_payloads[i]
                 if p_type == "delta":
                     self._draw_delta_on_axis(
                         axis,
@@ -441,6 +470,7 @@ class Display:
                         legend=legend,
                     )
                     if resolved_line_spec is not None:
+                        target_sol = self._resolve_solution(sol_idx)
                         self._draw_transmission_on_axis(axis, target_sol, resolved_line_spec)
                     if n_plots > 1 or mode != "absolute":
                         axis.set_title(f"Absolute: Alt {sol_idx}")
@@ -1220,31 +1250,31 @@ class Display:
     def _read_and_evaluate_optimum(self, filepath: str = None):
         if filepath is None:
             filepath = os.path.join(self.scenario.solution_dir, "x.csv")
-        x = pd.read_csv(filepath, header=None).to_numpy().flatten()
-        self.solution = self._construct_solution(x.astype(npfloat))
-        evaluate(self.solution)
+        x = pd.read_csv(filepath, header=None).to_numpy().flatten().astype(npfloat)
+        sol, sol_t = self.scenario.build_and_evaluate_solution(x, retain=False, output="auto")
+        self.solution = sol if sol is not None else sol_t
 
     def _read_and_evaluate_noptima(self, filepath: str = None):
         if filepath is None:
             mhmga_dir = os.path.join(self.scenario.solution_dir, "mga_logs")
             filepath = os.path.join(mhmga_dir, "mga_alternatives.csv")
         noptima_df = pd.read_csv(filepath)
-        noptima_x = [row.to_numpy() for _, row in noptima_df.iloc[:, 3:].iterrows()]
-        self.noptima = [self._construct_solution(x.astype(npfloat)) for x in noptima_x]
-        for sol in self.noptima:
-            evaluate(sol)
+        noptima_xs = noptima_df.iloc[:, 3:].to_numpy(dtype=npfloat)
+        sols, sol_tensors = self.scenario.build_and_evaluate_noptima(noptima_xs, retain=False, output="auto")
+        self.noptima = sols if sols is not None else sol_tensors
         self.solution = self.noptima[0]
 
     def _load_map_data(self, filepath: str):
         gdf = gpd.read_file(filepath).to_crs(epsg=3035)
-        active_nodes = {node.name.lower() for node in self.solution.network.nodes.values()}
+        nodes = self.scenario.network.nodes.values()
+        active_nodes = {node.name.lower() for node in nodes}
         self.map_data = gdf[gdf["ISO3"].str.lower().isin(active_nodes)].copy()
         self.centroids = self._calculate_centroids()
 
     def _calculate_centroids(self) -> Dict[str, Tuple[float, float]]:
         centroids = {}
         map_cents = self.map_data.geometry.centroid
-        for node in self.solution.network.nodes.values():
+        for node in self.scenario.network.nodes.values():
             match_indices = self.map_data.index[self.map_data["ISO3"].str.lower() == node.name.lower()]
             if not match_indices.empty:
                 pt = map_cents[match_indices[0]]

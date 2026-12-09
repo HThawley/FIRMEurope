@@ -76,16 +76,19 @@ def _is_generation_or_hydro(asset, base_tech: str = "") -> bool:
     return True
 
 
-def _validate_solution_object(sol: object) -> Solution:
+def _validate_solution_object(scenario: Scenario, sol: object) -> Solution:
     if sol is None:
         raise ValueError("Passed solution object is None.")
     cls_name = type(sol).__name__
-    if cls_name == "SolutionTensor" or hasattr(sol, "ops") or hasattr(sol, "staticTensor"):
-        raise NotImplementedError(
-            f"Behaviour received '{cls_name}', which is not yet supported. Pass a scalar 'Solution'."
-        )
+    if cls_name == "SolutionTensor" or hasattr(sol, "operations") or hasattr(sol, "ops"):
+        from firm_ce.tensor.solution import EvaluateTensor
+        from firm_ce.tensor.to_scalar import map_tensor_to_scalar
+
+        if not getattr(sol, "evaluated", False):
+            EvaluateTensor(sol)
+        return map_tensor_to_scalar(scenario, sol)
     if not isinstance(sol, Solution):
-        raise TypeError(f"Expected a scalar 'Solution' object, got '{cls_name}'.")
+        raise TypeError(f"Expected a 'Solution' or 'SolutionTensor' object, got '{cls_name}'.")
     if not sol.evaluated:
         evaluate(sol)
     return sol
@@ -99,7 +102,7 @@ class BehaviourAnalyzer:
 
     def __init__(self, scenario: Scenario, solution: object, units: str = "GW"):
         self.scenario = scenario
-        self.solution = _validate_solution_object(solution)
+        self.solution = _validate_solution_object(scenario, solution)
         self.static = self.solution.static
         self.accessor = Accessor(self.solution, units=units)
         self.units = units
@@ -505,7 +508,7 @@ class BehaviourAnalyzer:
                 if not self._matches_tech_filter(asset, technologies, group_by):
                     continue
 
-                cap = float(self.accessor.get_power_capacity(asset, errors="coerce")) * self.accessor.factor
+                cap = float(self.accessor.get_power_capacity(asset, errors="coerce"))
                 if not np.isfinite(cap) or cap <= self.accessor.tolerance:
                     continue
 

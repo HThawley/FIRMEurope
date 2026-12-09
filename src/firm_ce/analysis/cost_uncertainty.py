@@ -204,16 +204,49 @@ def run_monte_carlo(
 ):
     """
     Runs the Monte-Carlo cost-uncertainty analysis on a list of pre-evaluated solutions.
+    Supports both `scenario.noptimaTensors` (zero re-simulation) and `scenario.noptima`
+    (stream-evaluated one-by-one through a single reusable `SolutionTensor` to avoid holding
+    both tensor and scalar representations in RAM simultaneously).
     """
     cfg = cfg or MCConfig()
+    if getattr(scenario, "staticTensor", None) is None:
+        if getattr(scenario.config, "backend", None) == "tensor":
+            scenario.construct_tensors()
+        else:
+            raise NotImplementedError("Cost Monte-Carlo is only implemented for backend='tensor'.")
     static = scenario.staticTensor
-    if mhmga_indices is None:
-        mhmga_indices = list(range(len(scenario.noptimaTensors)))
+
+    noptima_tensors = getattr(scenario, "noptimaTensors", None)
+    noptima_scalars = getattr(scenario, "noptima", None)
 
     out_dir = os.path.join(scenario.solution_dir, "monte_carlo")
     os.makedirs(out_dir, exist_ok=True)
 
-    summaries = [_summarise(scenario.noptimaTensors[m]) for m in mhmga_indices]
+    if noptima_tensors:
+        if mhmga_indices is None:
+            mhmga_indices = list(range(len(noptima_tensors)))
+        summaries = [_summarise(noptima_tensors[m]) for m in mhmga_indices]
+    elif noptima_scalars:
+        from firm_ce.common.typing import npfloat
+        from firm_ce.tensor.solution import EvaluateTensor, ResetSolution, SolutionTensor
+
+        if mhmga_indices is None:
+            mhmga_indices = list(range(len(noptima_scalars)))
+        if len(mhmga_indices) == 0:
+            raise ValueError("No alternatives selected for Monte-Carlo cost-uncertainty analysis.")
+
+        first_x = np.asarray(noptima_scalars[mhmga_indices[0]].x, dtype=npfloat)
+        sol_t = SolutionTensor(first_x, static)
+        summaries = []
+        for idx_pos, m in enumerate(mhmga_indices):
+            if idx_pos > 0:
+                xm = np.asarray(noptima_scalars[m].x, dtype=npfloat)
+                ResetSolution(sol_t, xm)
+            EvaluateTensor(sol_t)
+            summaries.append(_summarise(sol_t))
+        del sol_t
+    else:
+        raise ValueError("Scenario has neither 'noptimaTensors' nor 'noptima' populated.")
 
     if df is not None and "objective" in df.columns:
         sim_lcoe = np.array([q["lcoe"] for q in summaries])
