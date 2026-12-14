@@ -488,7 +488,7 @@ def plot_behaviours(scenario, idx: int = 0):
         output_mode="cf_pct",  # Set to "power" to plot GW instead of % of nameplate
     )
 
-    # 11. Seasonal diurnal comparison (Winter vs Summer) of Gas across major nodes
+    # 11. Seasonal diurnal comparison (Winter vs Summer) of Gas 
     behav.plot_capacity_factors(
         technologies="ocgt",
         periods=["winter", "summer"],
@@ -516,7 +516,7 @@ def plot_behaviours(scenario, idx: int = 0):
 
 
 if __name__ == "__main__":
-    RUN_MODE = r"results\firmeur_dach_5yr_20261211_145249"
+    RUN_MODE = r"results/firmeur_35_7pc_20261203_162258"
 
     start_time = time.time()
     model = Model(model_location=RUN_MODE)
@@ -539,7 +539,6 @@ if __name__ == "__main__":
 
         scenario.build_and_evaluate_solutions(xs, mhmga_indices=indices, skip_duplicates=True)
         # run_statistics(scenario, write=True)
-        # raise KeyboardInterrupt
 
         run_cost_monte_carlo(scenario, n_samples=10_000, rel_halfwidth=0.2)
         plot_solutions(scenario, mga_rel=1.11)
