@@ -95,8 +95,6 @@ class MhmgaSolverBase(BaseSolver):
             noptimal_abs=self.config.mga_noptimal_abs[0],
             violation_factor=PENALTY_MULTIPLIER,
             mutation_scaler="bounds",
-            extrema_epsilon_rel=self.config.mga_extrema_epsilon_rel[0],
-            extrema_epsilon_abs=self.config.mga_extrema_epsilon_abs[0],
         )
 
         config_hyperparameters.update(hyperparameters)
@@ -352,8 +350,6 @@ class MhmgaSolver(MhmgaSolverBase):
                         noptimal_abs=self.config.mga_noptimal_abs[step],
                         violation_factor=PENALTY_MULTIPLIER,
                         mutation_scaler=np.ones_like(self.scenario.lower_bounds),
-                        extrema_epsilon_rel=self.config.mga_extrema_epsilon_rel[step],
-                        extrema_epsilon_abs=self.config.mga_extrema_epsilon_abs[step],
                     )
 
                     algorithm.step()

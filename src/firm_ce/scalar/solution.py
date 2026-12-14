@@ -8,6 +8,7 @@ from firm_ce.scalar.balancing import balance_for_period
 from firm_ce.scalar.entities.components import Fleet_InstanceType
 from firm_ce.scalar.entities.topology import Network_InstanceType
 from firm_ce.scalar.methods import fleet_m, generator_m, line_m, ltcosts_m, network_m, static_m, storage_m
+from firm_ce.system.costs_common import compute_soc_cost_multiplier
 from firm_ce.system.parameters import ScenarioParameters_InstanceType
 
 
@@ -23,6 +24,8 @@ if JIT_ENABLED:
         ("lcoe", nbfloat),
         ("x_lcoe", nbfloat[:]),
         ("penalties", nbfloat),
+        ("net_soc_delta_gwh", nbfloat),
+        ("soc_cost_multiplier", nbfloat),
         ("balancing_type", unicode_type),
         ("fixed_costs_threshold", nbfloat),
         # Static jitclass instances
@@ -57,6 +60,8 @@ class Solution:
         self.lcoe = 0.0
         self.x_lcoe = np.zeros(len(x), nbfloat)
         self.penalties = 0.0
+        self.net_soc_delta_gwh = 0.0
+        self.soc_cost_multiplier = 1.0
 
         self.static = static
         self.balancing_type = balancing_type
@@ -173,6 +178,28 @@ def calculate_variable_costs(solution: Solution_InstanceType) -> None:
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
+def apply_soc_cost_adjustment(solution: Solution_InstanceType) -> None:
+    """
+    Pools net horizon deliverable storage change across all storages/reservoirs and applies
+    the asymmetric endogenous LCOE debit/credit multiplier to `solution.annual_cost`.
+    """
+    net_soc_delta_gwh = npfloat(0.0)
+    if solution.static.intervals_count > 0:
+        t_last = solution.static.intervals_count - 1
+        for sto in solution.fleet.storages.values():
+            start_e = sto.initial_soc * sto.energy_capacity
+            end_e = sto.stored_energy[t_last]
+            net_soc_delta_gwh += (end_e - start_e) * sto.discharge_efficiency
+
+    solution.net_soc_delta_gwh = net_soc_delta_gwh
+    total_demand_mwh = solution.static.mean_annual_demand_mwh * solution.static.year_float
+    soc_mult = compute_soc_cost_multiplier(net_soc_delta_gwh, total_demand_mwh)
+    solution.soc_cost_multiplier = soc_mult
+    solution.annual_cost *= soc_mult
+    return None
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def calculate_partial_costs(solution: Solution_InstanceType) -> None:
     solution.x_lcoe[:] = 0.0
     for generator in solution.fleet.generators.values():
@@ -218,6 +245,7 @@ def objective(solution: Solution_InstanceType) -> tuple[float]:
     if not reliability_check:
         return solution.lcoe, solution.penalties  # End early if reliability constraint breached
     calculate_variable_costs(solution)
+    apply_soc_cost_adjustment(solution)
 
     solution.lcoe = solution.annual_cost / solution.static.mean_annual_demand_mwh  # $/MWh
     return None
@@ -249,6 +277,8 @@ def extract_details(solution: Solution_InstanceType, details_slice: nbfloat[:]) 
     for line in solution.network.minor_lines.values():
         idx = line.unit_type_idx
         details_slice[idx] += line.lt_flows
+
+    details_slice[details_slice.shape[0] - 1] = solution.net_soc_delta_gwh
 
     return None
 
@@ -311,6 +341,14 @@ def evaluate_from_details(
         processed[idx] = True
 
     solution.annual_cost += acc
+
+    net_soc_delta_gwh = details_slice[details_slice.shape[0] - 1]
+    solution.net_soc_delta_gwh = net_soc_delta_gwh
+    soc_mult = compute_soc_cost_multiplier(
+        net_soc_delta_gwh, solution.static.mean_annual_demand_mwh * solution.static.year_float
+    )
+    solution.soc_cost_multiplier = soc_mult
+    solution.annual_cost *= soc_mult
 
     solution.lcoe = solution.annual_cost / solution.static.mean_annual_demand_mwh
     solution.penalties = details_slice[1]

@@ -79,6 +79,11 @@ def _is_generation_or_hydro(asset, base_tech: str = "") -> bool:
 def _validate_solution_object(scenario: Scenario, sol: object) -> Solution:
     if sol is None:
         raise ValueError("Passed solution object is None.")
+    if getattr(sol, "is_summary", False):
+        return sol.to_scalar(scenario)
+    if isinstance(sol, np.ndarray):
+        scalar_sol, _ = scenario.build_and_evaluate_solution(sol, retain=False, output="scalar")
+        return scalar_sol
     cls_name = type(sol).__name__
     if cls_name == "SolutionTensor" or hasattr(sol, "operations") or hasattr(sol, "ops"):
         from firm_ce.tensor.solution import EvaluateTensor
@@ -88,7 +93,7 @@ def _validate_solution_object(scenario: Scenario, sol: object) -> Solution:
             EvaluateTensor(sol)
         return map_tensor_to_scalar(scenario, sol)
     if not isinstance(sol, Solution):
-        raise TypeError(f"Expected a 'Solution' or 'SolutionTensor' object, got '{cls_name}'.")
+        raise TypeError(f"Expected a 'Solution', 'SolutionTensor', or 'SolutionSummary' object, got '{cls_name}'.")
     if not sol.evaluated:
         evaluate(sol)
     return sol
@@ -109,7 +114,9 @@ class BehaviourAnalyzer:
 
         self.resolution = float(self.static.resolution)
         self.intervals_count = int(self.static.intervals_count)
-        self.first_year = int(self.static.first_year)
+        self.start_year = int(getattr(self.static, "start_year", self.static.first_year))
+        self.start_month = int(getattr(self.static, "start_month", 1))
+        self.first_year = self.start_year
         self.year_count = int(self.static.year_count)
 
         self._month_of_interval, self._tod_bin, self.hours_of_day = self._build_calendar_arrays()
@@ -122,6 +129,7 @@ class BehaviourAnalyzer:
         month_of_interval = np.empty(self.intervals_count, dtype=npintp)
         hour_of_day_per_t = np.empty(self.intervals_count, dtype=npfloat)
         year_first_t = np.asarray(self.static.year_first_t, dtype=npintp)
+        m0 = self.start_month - 1
 
         for y_idx, start_t in enumerate(year_first_t):
             end_t = int(year_first_t[y_idx + 1]) if (y_idx + 1 < len(year_first_t)) else self.intervals_count
@@ -129,13 +137,21 @@ class BehaviourAnalyzer:
             if start_t >= end_t:
                 continue
 
-            is_leap = bool(LEAPDAYS and calendar.isleap(self.first_year + y_idx))
-            cum_hours = np.cumsum(DAYS_LEAP if is_leap else DAYS_NON_LEAP) * 24.0
-            hour_in_year = np.arange(end_t - start_t, dtype=npfloat) * self.resolution
+            yr_start = self.start_year + y_idx
+            months_seq = np.empty(12, dtype=npintp)
+            days_seq = np.empty(12, dtype=npfloat)
+            for k in range(12):
+                m_idx = (m0 + k) % 12
+                cal_yr = yr_start + ((m0 + k) // 12)
+                is_leap_feb = bool(LEAPDAYS and m_idx == 1 and calendar.isleap(cal_yr))
+                months_seq[k] = m_idx + 1
+                days_seq[k] = float((DAYS_LEAP if is_leap_feb else DAYS_NON_LEAP)[m_idx])
 
-            month_of_interval[start_t:end_t] = np.clip(
-                np.searchsorted(cum_hours, hour_in_year, side="right") + 1, 1, 12
-            )
+            cum_hours = np.cumsum(days_seq) * 24.0
+            hour_in_year = np.arange(end_t - start_t, dtype=npfloat) * self.resolution
+            seq_idx = np.clip(np.searchsorted(cum_hours, hour_in_year, side="right"), 0, 11)
+
+            month_of_interval[start_t:end_t] = months_seq[seq_idx]
             hour_of_day_per_t[start_t:end_t] = np.round(np.mod(hour_in_year, 24.0), decimals=6)
 
         unique_hours, tod_bin = np.unique(hour_of_day_per_t, return_inverse=True)

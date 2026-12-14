@@ -216,6 +216,8 @@ def map_tensor_to_scalar(
 
     solution.evaluated = solutionTensor.evaluated
     solution.penalties = solutionTensor.penalties
+    solution.net_soc_delta_gwh = solutionTensor.net_soc_delta_gwh
+    solution.soc_cost_multiplier = solutionTensor.soc_cost_multiplier
     solution.lcoe = solutionTensor.lcoe
     solution.annual_cost = solutionTensor.total_annual_cost
     return solution

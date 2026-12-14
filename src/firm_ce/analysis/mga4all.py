@@ -250,6 +250,8 @@ class MGA4AllConfig:
 
 
 def _coerce_scalar_solution(scenario: Scenario, sol: Union[Solution, SolutionTensor, NDArray[npfloat]]) -> Solution:
+    if getattr(sol, "is_summary", False):
+        return sol.to_scalar(scenario)
     if isinstance(sol, Solution):
         if not getattr(sol, "evaluated", False):
             evaluate(sol)
@@ -332,8 +334,10 @@ class MGA4AllExporter:
 
     def _build_full_timestamps(self) -> List[str]:
         intervals_count = int(self.static.intervals_count)
-        first_year = int(self.static.first_year)
+        start_year = int(getattr(self.static, "start_year", self.static.first_year))
+        start_month = int(getattr(self.static, "start_month", 1))
         year_first_t = np.asarray(self.static.year_first_t, dtype=int)
+        m0 = start_month - 1
 
         timestamps: List[str] = [""] * intervals_count
 
@@ -343,33 +347,45 @@ class MGA4AllExporter:
             if start_t >= end_t:
                 continue
 
-            yr = first_year + y_idx
-            is_leap = bool(LEAPDAYS and calendar.isleap(yr))
-            days_in_months = DAYS_LEAP if is_leap else DAYS_NON_LEAP
-            cum_days = np.cumsum(days_in_months)
+            yr_start = start_year + y_idx
+            months_seq = np.empty(12, dtype=int)
+            years_seq = np.empty(12, dtype=int)
+            days_seq = np.empty(12, dtype=int)
+            for k in range(12):
+                m_idx = (m0 + k) % 12
+                cal_yr = yr_start + ((m0 + k) // 12)
+                is_leap_feb = bool(LEAPDAYS and m_idx == 1 and calendar.isleap(cal_yr))
+                months_seq[k] = m_idx + 1
+                years_seq[k] = cal_yr
+                days_seq[k] = (DAYS_LEAP if is_leap_feb else DAYS_NON_LEAP)[m_idx]
+
+            cum_days = np.cumsum(days_seq)
 
             n_steps = end_t - start_t
             hours_in_year = np.arange(n_steps, dtype=npfloat) * self.resolution
             day_of_year = (hours_in_year // 24.0).astype(int)
             hour_of_day = np.mod(hours_in_year, 24.0)
 
-            month_idx = np.clip(np.searchsorted(cum_days, day_of_year, side="right"), 0, 11)
-            prev_cum_days = np.where(month_idx > 0, cum_days[month_idx - 1], 0)
+            seq_idx = np.clip(np.searchsorted(cum_days, day_of_year, side="right"), 0, 11)
+            prev_cum_days = np.where(seq_idx > 0, cum_days[seq_idx - 1], 0)
             day_of_month = day_of_year - prev_cum_days + 1
-            months = month_idx + 1
+            months = months_seq[seq_idx]
+            cal_years = years_seq[seq_idx]
 
             hrs = np.floor(hour_of_day + 1e-9).astype(int)
             mins = np.round((hour_of_day - hrs) * 60.0).astype(int)
 
             for i in range(n_steps):
-                timestamps[start_t + i] = f"{day_of_month[i]:02d}/{months[i]:02d}/{yr:04d} {hrs[i]:02d}:{mins[i]:02d}"
+                timestamps[start_t + i] = (
+                    f"{day_of_month[i]:02d}/{months[i]:02d}/{cal_years[i]:04d} {hrs[i]:02d}:{mins[i]:02d}"
+                )
 
         return timestamps
 
     def _resolve_time_mask(self) -> NDArray[np.bool_]:
         intervals_count = int(self.static.intervals_count)
-        first_year = int(self.static.first_year)
-        final_year = int(self.static.final_year)
+        first_year = int(getattr(self.static, "start_year", self.static.first_year))
+        final_year = first_year + int(self.static.year_count) - 1
         year_of_t = np.asarray(self.static.year_of_interval, dtype=int) + first_year
 
         yr_spec = self.config.year

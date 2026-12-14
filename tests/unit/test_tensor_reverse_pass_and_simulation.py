@@ -31,7 +31,12 @@ from firm_ce.tensor.reverse_pass import (
 )
 from firm_ce.tensor.entities.operations import init_mnetload, reset_operations
 from firm_ce.tensor.simulation import Simulate
-from firm_ce.tensor.solution import CalculateCost, prep_solution_for_postprocessing
+from firm_ce.tensor.solution import (
+    CalculateCost,
+    EvaluateTensorFromDetails,
+    ExtractDetailsTensor,
+    prep_solution_for_postprocessing,
+)
 
 
 def test_future_soc_envelope_tracking(make_solution):
@@ -213,6 +218,7 @@ def test_reverse_pass_hydro_resolves_power_constrained_deficit(make_solution):
     s, a, o = sol.static, sol.assets, sol.operations
     s.Eff_stor_chg[:] = 1.0
     s.Eff_stor_dis[:] = 1.0
+    s.Eff_hyd_dis[:] = 1.0
 
     a.C_hyd_P[0, 1], a.C_hyd_E[0, 1], o.Soc0_hyd[0, 1] = 2.0, 20.0, 10.0
     a.C_stor_P[0, 3], a.C_stor_E[0, 3], o.Soc0_stor[0, 3] = 2.0, 2.0, 0.0
@@ -635,3 +641,160 @@ def test_two_part_baseload_nuclear_and_initial_soc(make_solution):
     prep_solution_for_postprocessing(sol)
     assert o.P_nuke[0, 0] == pytest.approx(5.0, abs=1e-5)
     assert o.P_nuke[1, 0] == pytest.approx(9.50, abs=1e-5)
+
+
+def test_reverse_pass_hydro_respects_discharge_efficiency(make_solution):
+    """
+    Verifies ReversePassHydro scales W_hyd_min_future donor headroom and depletion by Eff_hyd_dis.
+    """
+    sol = make_solution(intervals=2, nodes=1, lines=[], resolution=1.0)
+    s, a, o = sol.static, sol.assets, sol.operations
+    s.Eff_stor_chg[:] = 1.0
+    s.Eff_stor_dis[:] = 1.0
+    s.Eff_hyd_dis[:] = 0.8
+
+    # Hydro h=1 has 2.0 GWh stored water (deliverable = 2.0 * 0.8 = 1.6 GW) and 5.0 GW turbine capacity
+    a.C_hyd_P[0, 1], a.C_hyd_E[0, 1], o.Soc0_hyd[0, 1] = 5.0, 20.0, 2.0
+    # Battery s=3 has 3.0 GW / 3.0 GWh empty at t=0
+    a.C_stor_P[0, 3], a.C_stor_E[0, 3], o.Soc0_stor[0, 3] = 3.0, 3.0, 0.0
+
+    # t=0: zero netload; t=1: 6.0 GW netload -> hydro discharges its full 1.6 GW at t=1 during forward pass?
+    # Keep t=0 idle and give hydro 2.0 GWh leftover after t=1 by setting C_hyd_P = 1.2 GW:
+    # At t=1 forward pass: hydro outputs 1.2 GW (depletes 1.2 / 0.8 = 1.5 GWh -> Soc_hyd[1] = 0.5 GWh left -> 0.4 GW deliverable at t=0)
+    a.C_hyd_P[0, 1] = 1.2
+    o.P_netload[0, 0] = 0.0
+    o.P_netload[1, 0] = 2.0
+
+    ForwardPassRenewables(sol)
+    assert o.P_hyd[1, 0, 1] == pytest.approx(1.2, abs=1e-5)
+    assert o.Soc_hyd[1, 0, 1] == pytest.approx(0.5, abs=1e-5)
+    assert o.P_deficit[1, 0] == pytest.approx(0.8, abs=1e-5)
+
+    ReversePassHydro(sol)
+    UpdateDynamics(sol)
+
+    # At t=0, hydro had 0.5 GWh future min SOC -> can only donate 0.5 * 0.8 = 0.4 GW into battery precharge
+    assert o.P_hyd[0, 0, 1] == pytest.approx(0.4, abs=1e-5)
+    assert o.P_charge[0, 0, 3] == pytest.approx(0.4, abs=1e-5)
+    assert o.Soc_hyd[1, 0, 1] == pytest.approx(0.0, abs=1e-5)
+    assert o.P_deficit[1, 0] == pytest.approx(0.4, abs=1e-5)
+
+
+def test_asymmetric_soc_cost_adjustment_and_cross_storage_pooling(make_solution):
+    """
+    Verifies CalculateCost, EvaluateTensorFromDetails, and cost_uncertainty:
+    1. Pools deliverable electrical GWh across non-chargeable hydro (Eff_hyd_dis) and chargeable storage (Eff_stor_dis).
+    2. Applies 3.0x LCOE debit on net drawdown and 0.25x LCOE credit on net surplus.
+    """
+    from firm_ce.analysis.cost_uncertainty import MCConfig, _summarise, build_component_matrix
+    import numpy as np
+
+    sol = make_solution(intervals=2, nodes=2, lines=[], resolution=1.0, years=1)
+    s, a, o = sol.static, sol.assets, sol.operations
+
+    s.Eff_stor_dis[:] = 0.8
+    s.Eff_hyd_dis[:] = 0.5
+    s.legacy_costs = 100_000.0  # $100k/yr baseline cost
+    s.mean_annual_demand_mwh = 10_000.0  # 10,000 MWh/yr (= 10 GWh horizon demand) -> base LCOE = $10/MWh
+    s.years_float = 1.0
+
+    # Case 1: Cross-storage offset -> Hydro draws down 2.0 GWh water (-1.0 GWh deliverable at eff=0.5),
+    # while Battery at Node 1 gains 1.25 GWh stored (+1.0 GWh deliverable at eff=0.8) -> net delta = 0.0
+    o.Soc0_hyd[0, 1] = 4.0
+    o.Soc_hyd[1, 0, 1] = 2.0
+    o.Soc0_stor[1, 2] = 1.0
+    o.Soc_stor[1, 1, 2] = 2.25
+
+    CalculateCost(sol)
+    assert sol.net_soc_delta_gwh == pytest.approx(0.0, abs=1e-6)
+    assert sol.soc_cost_multiplier == pytest.approx(1.0, abs=1e-6)
+    assert sol.lcoe == pytest.approx(10.0, abs=1e-5)
+
+    # Case 2: Net drawdown of -1.0 GWh (-1,000 MWh = -10% of 10,000 MWh demand)
+    # -> multiplier = 1 + 3.0 * 0.10 = 1.30 -> LCOE = $13.0/MWh
+    o.Soc_stor[1, 1, 2] = 1.0  # zero battery delta, leaving -1.0 GWh hydro deliverable delta
+    CalculateCost(sol)
+    assert sol.net_soc_delta_gwh == pytest.approx(-1.0, abs=1e-6)
+    assert sol.soc_cost_multiplier == pytest.approx(1.30, abs=1e-6)
+    assert sol.total_annual_cost == pytest.approx(130_000.0, abs=1e-2)
+    assert sol.lcoe == pytest.approx(13.0, abs=1e-5)
+
+    details = np.zeros(10, dtype=sol.x.dtype)
+    ExtractDetailsTensor(sol, details)
+    lcoe_from_det, _pen = EvaluateTensorFromDetails(sol.x, s, details)
+    assert lcoe_from_det == pytest.approx(13.0, abs=1e-5)
+
+    comp, _gidx, _gnames = build_component_matrix([_summarise(sol)], s, MCConfig())
+    assert comp.sum() == pytest.approx(sol.total_annual_cost, rel=1e-6)
+
+    # Case 3: Net surplus of +2.0 GWh (+2,000 MWh = +20% of 10,000 MWh demand)
+    # -> multiplier = 1 - 0.25 * 0.20 = 0.95 -> LCOE = $9.50/MWh
+    o.Soc_hyd[1, 0, 1] = 4.0  # zero hydro delta
+    o.Soc_stor[1, 1, 2] = 3.5  # +2.5 GWh stored * 0.8 = +2.0 GWh deliverable
+    CalculateCost(sol)
+    assert sol.net_soc_delta_gwh == pytest.approx(2.0, abs=1e-6)
+    assert sol.soc_cost_multiplier == pytest.approx(0.95, abs=1e-6)
+    assert sol.total_annual_cost == pytest.approx(95_000.0, abs=1e-2)
+    assert sol.lcoe == pytest.approx(9.5, abs=1e-5)
+
+    ExtractDetailsTensor(sol, details)
+    lcoe_from_det_surplus, _ = EvaluateTensorFromDetails(sol.x, s, details)
+    assert lcoe_from_det_surplus == pytest.approx(9.5, abs=1e-5)
+
+
+def test_extract_energy_space_tensor_grouping(make_solution):
+    """
+    Verifies ExtractEnergySpaceTensor projects the 14 granular nodal_energy columns
+    into the 10-component MGA energy space (merging pv, nuke, bioe, and bess_dis)
+    across AGG_UNIT_TYPE, AGG_NODE, and AGG_NONE under both absolute and relative norms.
+    """
+    import numpy as np
+    from firm_ce.tensor.solution import (
+        AGG_NODE,
+        AGG_NONE,
+        AGG_UNIT_TYPE,
+        ExtractEnergySpaceTensor,
+        N_MGA_ENERGY_COMPONENTS,
+        NORM_ABSOLUTE,
+        NORM_RELATIVE,
+    )
+
+    assert N_MGA_ENERGY_COMPONENTS == 10
+    sol = make_solution(intervals=2, nodes=2, resolution=1.0)
+    dtype = sol.x.dtype
+
+    # Populate all 14 raw columns at nodes 0 and 1
+    # [pfix, psat, offw, onsw, nuke, nlte, biom, biog, ocgt, phes_dis, b4_dis, b2_dis, curtail, trans]
+    sol.nodal_energy[0, :] = np.array(
+        [10.0, 20.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0],
+        dtype=dtype,
+    )
+    sol.nodal_energy[1, :] = np.array(
+        [1.0, 2.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0],
+        dtype=dtype,
+    )
+
+    nodal_demand = np.array([100.0, 300.0], dtype=dtype)  # total = 400.0
+    expected_n0 = np.array([30.0, 3.0, 4.0, 11.0, 15.0, 9.0, 10.0, 23.0, 13.0, 14.0], dtype=dtype)
+    expected_n1 = np.array([3.0, 30.0, 40.0, 110.0, 150.0, 90.0, 100.0, 230.0, 130.0, 140.0], dtype=dtype)
+
+    # 1. AGG_UNIT_TYPE + NORM_ABSOLUTE
+    out_ut_abs = np.zeros(N_MGA_ENERGY_COMPONENTS, dtype=dtype)
+    ExtractEnergySpaceTensor(sol, nodal_demand, NORM_ABSOLUTE, AGG_UNIT_TYPE, out_ut_abs)
+    assert out_ut_abs == pytest.approx((expected_n0 + expected_n1) / 400.0, rel=1e-5)
+
+    # 2. AGG_UNIT_TYPE + NORM_RELATIVE
+    out_ut_rel = np.zeros(N_MGA_ENERGY_COMPONENTS, dtype=dtype)
+    ExtractEnergySpaceTensor(sol, nodal_demand, NORM_RELATIVE, AGG_UNIT_TYPE, out_ut_rel)
+    assert out_ut_rel == pytest.approx(0.5 * (expected_n0 / 100.0 + expected_n1 / 300.0), rel=1e-5)
+
+    # 3. AGG_NODE + NORM_ABSOLUTE
+    out_node_abs = np.zeros(2, dtype=dtype)
+    ExtractEnergySpaceTensor(sol, nodal_demand, NORM_ABSOLUTE, AGG_NODE, out_node_abs)
+    assert out_node_abs == pytest.approx(np.array([expected_n0.sum(), expected_n1.sum()]) / 400.0, rel=1e-5)
+
+    # 4. AGG_NONE + NORM_RELATIVE
+    out_none_rel = np.zeros(2 * N_MGA_ENERGY_COMPONENTS, dtype=dtype)
+    ExtractEnergySpaceTensor(sol, nodal_demand, NORM_RELATIVE, AGG_NONE, out_none_rel)
+    assert out_none_rel[:10] == pytest.approx(expected_n0 / 100.0, rel=1e-5)
+    assert out_none_rel[10:] == pytest.approx(expected_n1 / 300.0, rel=1e-5)

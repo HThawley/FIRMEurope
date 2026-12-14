@@ -401,7 +401,7 @@ def DrainHydroDonors(solution, t, n, transfer_amount):
         solution.operations.P_hyd[t, n, h] += allocated
         hydro_headroom[n, h] -= allocated
         transfer_amount -= allocated
-        solution.operations.W_hyd_min_future[n, h] -= allocated * res
+        solution.operations.W_hyd_min_future[n, h] -= allocated / solution.static.Eff_hyd_dis[h] * res
     return transfer_amount
 
 
@@ -444,7 +444,7 @@ def TrickleStorageHydro(solution, t):  # noqa: C901
     # Aggregate available hydro and storage donor headroom at each node
     for n in range(nodes):
         for h in range(solution.static.N_hyd):
-            energy_headroom = solution.operations.W_hyd_min_future[n, h] / res
+            energy_headroom = solution.operations.W_hyd_min_future[n, h] * solution.static.Eff_hyd_dis[h] / res
             power_headroom = solution.assets.C_hyd_P[n, h] - solution.operations.P_hyd[t, n, h]
             available = max(0.0, min(energy_headroom, power_headroom))
 

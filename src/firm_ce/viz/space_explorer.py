@@ -324,6 +324,9 @@ class SpaceExplorer:
                         alpha=0.65,
                         label=f"P{int(quantiles[0]*100)}–P{int(quantiles[1]*100)}",
                     )
+                finite_mins = mins[:, j][np.isfinite(mins[:, j])]
+                if finite_mins.size == 0 or finite_mins.min() >= 0.0:
+                    ax.set_ylim(bottom=0.0)
                 ax.set_ylabel(tech)
                 ax.grid(True, linestyle="--", alpha=0.3)
                 ax.spines["top"].set_visible(False)

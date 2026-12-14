@@ -118,6 +118,8 @@ class Validation(_BaseValidation):
 
     def __init__(self, solution: Solution_InstanceType, results_dir: str):
         super().__init__(results_dir)
+        if getattr(solution, "is_summary", False):
+            solution = solution.to_scalar()
         self.solution = solution
         if not getattr(self.solution, "evaluated", False):
             evaluate(solution)
@@ -492,6 +494,25 @@ class ValidationTensor(_BaseValidation):
                     max_v, count, _, t2 = get_exceedance_stats(exc)
                     self._log(
                         f"Storage accrual ({sname}) at {nodel[n]} mismatched by up to {max_v:.4f}. "
+                        f"Found: {count}. Largest at t={t2 + 1}."
+                    )
+                    passed = False
+
+        expected_hyd = np.clip(
+            o.Soc_hyd[:-1] - (o.P_hyd[1:] / s.Eff_hyd_dis) * s.resolution + s.Infl_hyd[1:],
+            0.0,
+            np.expand_dims(a.C_hyd_E, axis=0),
+        )
+        for hyd_idx in range(s.N_hyd):
+            hname = TENSOR_HYD_NAMES.get(hyd_idx, f"hyd_{hyd_idx}")
+            for n in range(s.N_nodes):
+                exc = np.maximum(
+                    np.abs(o.Soc_hyd[1:, n, hyd_idx] - expected_hyd[:, n, hyd_idx]) - VALIDATION_TOL, 0
+                )
+                if np.any(exc > 0):
+                    max_v, count, _, t2 = get_exceedance_stats(exc)
+                    self._log(
+                        f"Hydro accrual ({hname}) at {nodel[n]} mismatched by up to {max_v:.4f}. "
                         f"Found: {count}. Largest at t={t2 + 1}."
                     )
                     passed = False

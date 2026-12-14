@@ -12,13 +12,14 @@ The `firm_ce.system` subpackage represents the backend-agnostic domain layer of 
 - **`class ModelConfig`**: Typed configuration object storing solver settings (`type`, `backend`, `balancing_type`, `parameterisation`, `fixed_costs_threshold`, `limit_timesteps`, `interval_aggregation`, `demand_multiple`, DE settings, and MHMGA step arrays).
 
 ### 2. [`parameters.py`](./src/firm_ce/system/parameters.py)
-- **`ScenarioParameters` (`@jitclass`)**: Holds static horizon and calendar parameters (`resolution`, `first_year`, `final_year`, `year_count`, `year_float`, `intervals_count`, `year_first_t`, `year_of_interval`, `allowance`, `annual_generation_check`, `mean_annual_demand_mwh`, `demand_sum_mwh`).
-- **`construct_ScenarioParameters_object(...)`**: Computes leap-year-aware interval counts and calendar boundaries from `scenarios.csv`.
+- **`ScenarioParameters` (`@jitclass`)**: Holds static horizon and calendar parameters (`resolution`, `start_year`, `start_month`, `first_year`, `final_year`, `year_count`, `year_float`, `intervals_count`, `year_first_t`, `year_of_interval`, `allowance`, `mean_annual_demand_mwh`, `demand_sum_mwh`).
+- **`resolve_scenario_period(...)` & `construct_ScenarioParameters_object(...)`**: Resolves `-1` sentinels (`start_year = -1` earliest available year, `start_month = -1` earliest available month, `number_of_years = -1` maximum complete 12-month years) against scenario datafile bounds and computes leap-year-aware interval counts and simulation year boundaries.
 
 ### 3. [`costs_common.py`](./src/firm_ce/system/costs_common.py)
 - **`get_annuity_factor(discount_rate, lifetime)`**: Present-value annuity factor calculation.
 - **`get_generator_costs` / `get_storage_costs` / `get_line_costs`**: `@njit` unit-cost helpers shared by `CostTensor` and `map_tensor_to_scalar`.
 - **`apportion_new_phes(tot_p, tot_e, e_aa_max)`**: `@njit` piecewise apportionment of shared nodal new-build PHES power and energy between Class AA (`aa_phes`, up to `e_aa_max`) and Class E (`e_phes`) at equal storage duration. Used identically by both the scalar and tensor backends.
+- **`compute_soc_cost_multiplier(net_soc_delta_gwh, total_demand_mwh)`**: `@njit` asymmetric cost/LCOE multiplier settling pooled net deliverable storage change against total horizon demand (`SOC_DEBIT_MULTIPLIER = 3.0` on net drawdown, `SOC_CREDIT_MULTIPLIER = 0.25` on net accumulation).
 
 ### 4. [`taxonomy.py`](./src/firm_ce/system/taxonomy.py)
 - **Pure domain taxonomy (no Matplotlib dependencies)**:

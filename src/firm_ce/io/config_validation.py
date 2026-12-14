@@ -28,10 +28,26 @@ def validate_range(val, min_val, max_val=None, inclusive=True):
 
 
 def validate_positive_int(val):
-    try:
-        return int(val) > 0
-    except (TypeError, ValueError):
-        return False
+    parsed = parse_strict_int(val)
+    return parsed is not None and parsed > 0
+
+
+def parse_strict_int(val):
+    if isinstance(val, (bool, np.bool_)) or is_nan(val) or val is None:
+        return None
+    if isinstance(val, (int, np.integer)):
+        return int(val)
+    if isinstance(val, (float, np.floating)):
+        return int(val) if val.is_integer() else None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            return int(s)
+        except ValueError:
+            return None
+    return None
 
 
 def validate_enum(val, options):
@@ -121,15 +137,20 @@ def validate_scenarios(scenarios_dict, model_logger):
             model_logger.error("'allowance' must be float in range [0,1]")
             flag = False
 
-        for year_field in ["firstyear", "finalyear"]:
-            val = item.get(year_field, "auto")
-            if str(val).lower().strip() in ("auto", "", "none"):
-                continue
-            try:
-                int(val)
-            except ValueError:
-                model_logger.error(f"'{year_field}' must be an integer or 'auto'")
-                flag = False
+        start_year = parse_strict_int(item.get("start_year"))
+        if start_year is None or (start_year != -1 and start_year < 1):
+            model_logger.error(f"Scenario '{name}': 'start_year' must be a positive integer (>= 1) or -1")
+            flag = False
+
+        start_month = parse_strict_int(item.get("start_month"))
+        if start_month is None or (start_month != -1 and not (1 <= start_month <= 12)):
+            model_logger.error(f"Scenario '{name}': 'start_month' must be an integer in range [1, 12] or -1")
+            flag = False
+
+        number_of_years = parse_strict_int(item.get("number_of_years"))
+        if number_of_years is None or (number_of_years != -1 and number_of_years < 1):
+            model_logger.error(f"Scenario '{name}': 'number_of_years' must be a positive integer (>= 1) or -1")
+            flag = False
 
     return scenarios_list, flag
 

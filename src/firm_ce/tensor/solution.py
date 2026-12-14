@@ -4,7 +4,7 @@ import numpy as np
 from firm_ce.common.constants import JIT_ENABLED, NUM_THREADS, FASTMATH, BOUNDSCHECK
 from firm_ce.common.jit_overload import jitclass, njit, prange
 from firm_ce.common.typing import boolean, nbfloat, npfloat, TypedDict, nbintp, npintp
-from firm_ce.system.costs_common import apportion_new_phes
+from firm_ce.system.costs_common import apportion_new_phes, compute_soc_cost_multiplier
 from firm_ce.tensor.entities.assets import AssetTensor, AssetTensorType, reset_assets
 from firm_ce.tensor.entities.operations import OperationTensor, OperationTensorType, reset_operations
 from firm_ce.tensor.entities.static import StaticTensorType
@@ -14,6 +14,11 @@ from firm_ce.tensor.simulation import Simulate
 # 0: pfix, 1: psat, 2: offw, 3: onsw, 4: nuke, 5: nlte,
 # 6: biom, 7: biog, 8: ocgt, 9: phes_dis, 10: b4_dis, 11: b2_dis, 12: curtail, 13: transmission
 N_ENERGY_COMPONENTS = 14
+
+# Column indices in MGA energy space (projected by ExtractEnergySpaceTensor; 10 components)
+# 0: pv (pfix + psat), 1: offw, 2: onsw, 3: nuke (nuke + nlte), 4: bioe (biom + biog),
+# 5: ocgt, 6: phes_dis, 7: bess_dis (b4_dis + b2_dis), 8: curtail, 9: transmission
+N_MGA_ENERGY_COMPONENTS = 10
 
 # Integer codes for Numba energy-space extraction
 NORM_RELATIVE = npintp(0)
@@ -47,6 +52,8 @@ if JIT_ENABLED:
         ("estimated_deficit", nbfloat),
         ("penalties", nbfloat),
         ("feasible", boolean),
+        ("net_soc_delta_gwh", nbfloat),
+        ("soc_cost_multiplier", nbfloat),
         ("total_annual_cost", nbfloat),
         ("lcoe", nbfloat),
     ]
@@ -77,6 +84,8 @@ class SolutionTensor:
         self.estimated_deficit = -1.0
         self.penalties = -1.0
         self.feasible = True
+        self.net_soc_delta_gwh = 0.0
+        self.soc_cost_multiplier = 1.0
         self.total_annual_cost = -1.0
         self.lcoe = -1.0
 
@@ -100,6 +109,8 @@ def ResetSolution(solution: SolutionTensor, x: np.ndarray[npfloat]) -> None:
     solution.feasible = True
     solution.estimated_deficit = npfloat(-1.0)
     solution.penalties = npfloat(-1.0)
+    solution.net_soc_delta_gwh = npfloat(0.0)
+    solution.soc_cost_multiplier = npfloat(1.0)
     solution.total_annual_cost = npfloat(-1.0)
     solution.lcoe = npfloat(-1.0)
 
@@ -186,6 +197,20 @@ def CalculateCost(
     for n in range(s.N_hvi):
         cost += a.C_lines[n] * c.F_lines[n]
 
+    net_soc_delta_gwh = npfloat(0.0)
+    if s.N_intervals > 0:
+        t_last = s.N_intervals - 1
+        for n in range(s.N_nodes):
+            for st in range(s.N_stor):
+                net_soc_delta_gwh += (o.Soc_stor[t_last, n, st] - o.Soc0_stor[n, st]) * s.Eff_stor_dis[st]
+            for h in range(s.N_hyd):
+                net_soc_delta_gwh += (o.Soc_hyd[t_last, n, h] - o.Soc0_hyd[n, h]) * s.Eff_hyd_dis[h]
+
+    solution.net_soc_delta_gwh = net_soc_delta_gwh
+    soc_mult = compute_soc_cost_multiplier(net_soc_delta_gwh, s.mean_annual_demand_mwh * s.years_float)
+    solution.soc_cost_multiplier = soc_mult
+    cost *= soc_mult
+
     solution.total_annual_cost = cost
     solution.lcoe = cost / s.mean_annual_demand_mwh
 
@@ -217,6 +242,9 @@ def ExtractDetailsTensor(
         details_slice[7] += E[n, 7]  # biogas
         details_slice[8] += E[n, 8]  # ocgt (gas)
 
+    if details_slice.shape[0] > 9:
+        details_slice[9] = solution.net_soc_delta_gwh
+
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
 def ExtractEnergySpaceTensor(
@@ -228,7 +256,9 @@ def ExtractEnergySpaceTensor(
 ) -> None:
     """
     O(N_nodes) projection of `solution.nodal_energy` (gross generation + storage discharge
-    + curtailment) into the target MGA fitness space (`scaled_slice`).
+    + curtailment + transmission) into the 10-component MGA fitness space (`scaled_slice`):
+      0: pv (pfix + psat), 1: offw, 2: onsw, 3: nuke (nuke + nlte), 4: bioe (biom + biog),
+      5: ocgt, 6: phes_dis, 7: bess_dis (b4_dis + b2_dis), 8: curtail, 9: transmission.
     """
     E = solution.nodal_energy
     n_nodes = solution.static.N_nodes
@@ -238,16 +268,24 @@ def ExtractEnergySpaceTensor(
     for n in range(n_nodes):
         sys_demand_total += nodal_demand_totals[n]
 
+    inv_sys_demand = npfloat(1.0) / sys_demand_total if sys_demand_total > 0.0 else npfloat(1.0)
+
     if agg_mode == AGG_UNIT_TYPE:
         inv_nodes = npfloat(1.0) / npfloat(n_nodes)
-        inv_sys_demand = npfloat(1.0) / sys_demand_total if sys_demand_total > 0.0 else npfloat(1.0)
         for n in range(n_nodes):
             weight = (inv_nodes / nodal_demand_totals[n]) if norm_mode == NORM_RELATIVE else inv_sys_demand
-            for k in range(N_ENERGY_COMPONENTS):
-                scaled_slice[k] += E[n, k] * weight
+            scaled_slice[0] += (E[n, 0] + E[n, 1]) * weight      # pv (pfix + psat)
+            scaled_slice[1] += E[n, 2] * weight                  # offw
+            scaled_slice[2] += E[n, 3] * weight                  # onsw
+            scaled_slice[3] += (E[n, 4] + E[n, 5]) * weight      # nuke (nuke + nlte)
+            scaled_slice[4] += (E[n, 6] + E[n, 7]) * weight      # bioe (biom + biog)
+            scaled_slice[5] += E[n, 8] * weight                  # ocgt
+            scaled_slice[6] += E[n, 9] * weight                  # phes_dis
+            scaled_slice[7] += (E[n, 10] + E[n, 11]) * weight    # bess_dis (b4_dis + b2_dis)
+            scaled_slice[8] += E[n, 12] * weight                 # curtail
+            scaled_slice[9] += E[n, 13] * weight                 # transmission
 
     elif agg_mode == AGG_NODE:
-        inv_sys_demand = npfloat(1.0) / sys_demand_total if sys_demand_total > 0.0 else npfloat(1.0)
         for n in range(n_nodes):
             weight = (npfloat(1.0) / nodal_demand_totals[n]) if norm_mode == NORM_RELATIVE else inv_sys_demand
             node_sum = npfloat(0.0)
@@ -256,13 +294,20 @@ def ExtractEnergySpaceTensor(
             scaled_slice[n] = node_sum * weight
 
     else:  # AGG_NONE
-        inv_sys_demand = npfloat(1.0) / sys_demand_total if sys_demand_total > 0.0 else npfloat(1.0)
         idx = 0
         for n in range(n_nodes):
             weight = (npfloat(1.0) / nodal_demand_totals[n]) if norm_mode == NORM_RELATIVE else inv_sys_demand
-            for k in range(N_ENERGY_COMPONENTS):
-                scaled_slice[idx] = E[n, k] * weight
-                idx += 1
+            scaled_slice[idx] = (E[n, 0] + E[n, 1]) * weight      # pv
+            scaled_slice[idx + 1] = E[n, 2] * weight              # offw
+            scaled_slice[idx + 2] = E[n, 3] * weight              # onsw
+            scaled_slice[idx + 3] = (E[n, 4] + E[n, 5]) * weight  # nuke
+            scaled_slice[idx + 4] = (E[n, 6] + E[n, 7]) * weight  # bioe
+            scaled_slice[idx + 5] = E[n, 8] * weight              # ocgt
+            scaled_slice[idx + 6] = E[n, 9] * weight              # phes_dis
+            scaled_slice[idx + 7] = (E[n, 10] + E[n, 11]) * weight  # bess_dis
+            scaled_slice[idx + 8] = E[n, 12] * weight             # curtail
+            scaled_slice[idx + 9] = E[n, 13] * weight             # transmission
+            idx += N_MGA_ENERGY_COMPONENTS
 
 
 @njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK)
@@ -307,6 +352,10 @@ def EvaluateTensorFromDetails(
     cost += details_slice[6] * c.V_biom[0]
     cost += details_slice[7] * c.V_biog[0]
     cost += details_slice[8] * c.V_ocgt[0]
+
+    if details_slice.shape[0] > 9:
+        soc_mult = compute_soc_cost_multiplier(details_slice[9], static.mean_annual_demand_mwh * static.years_float)
+        cost *= soc_mult
 
     lcoe = cost / static.mean_annual_demand_mwh
     penalties = details_slice[1]

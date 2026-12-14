@@ -72,8 +72,8 @@ def build_test_solution(
     scen_params = ScenarioParameters(
         resolution=npfloat(resolution),
         allowance=npfloat(allowance_frac),
-        first_year=npintp(2025),
-        final_year=npintp(2025 + years - 1),
+        start_year=npintp(2025),
+        start_month=npintp(1),
         year_count=npintp(years),
         leap_year_count=npintp(0),
         year_first_t=year_first_t,

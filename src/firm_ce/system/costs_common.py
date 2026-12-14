@@ -1,5 +1,5 @@
 # type: ignore
-from firm_ce.common.constants import FASTMATH, BOUNDSCHECK
+from firm_ce.common.constants import FASTMATH, BOUNDSCHECK, SOC_CREDIT_MULTIPLIER, SOC_DEBIT_MULTIPLIER
 from firm_ce.common.helpers import get_annuity_factor
 from firm_ce.common.jit_overload import njit
 from firm_ce.common.typing import nbfloat, npfloat
@@ -10,6 +10,7 @@ __all__ = [
     "get_storage_costs",
     "get_line_costs",
     "apportion_new_phes",
+    "compute_soc_cost_multiplier",
 ]
 
 
@@ -67,3 +68,25 @@ def apportion_new_phes(
             p_aa, p_e = npfloat(0.0), tot_p
 
     return p_aa, e_aa, p_e, e_e
+
+
+@njit(fastmath=FASTMATH, boundscheck=BOUNDSCHECK, inline="always")
+def compute_soc_cost_multiplier(
+    net_soc_delta_gwh: nbfloat,
+    total_demand_mwh: nbfloat,
+) -> nbfloat:
+    """
+    Dimensionless cost/LCOE multiplier `1 - k * (Delta_E_sys / Demand_total)` settling
+    net horizon deliverable storage change `net_soc_delta_gwh` (GWh) against total horizon
+    demand `total_demand_mwh` (MWh) using asymmetric multipliers:
+      - `SOC_DEBIT_MULTIPLIER`  (3.0)  when `net_soc_delta_gwh < 0` (net drawdown -> cost debit)
+      - `SOC_CREDIT_MULTIPLIER` (0.25) when `net_soc_delta_gwh > 0` (net surplus  -> cost credit)
+    """
+    if total_demand_mwh <= npfloat(0.0):
+        return npfloat(1.0)
+    soc_frac = (npfloat(1000.0) * net_soc_delta_gwh) / total_demand_mwh
+    if soc_frac < npfloat(0.0):
+        return npfloat(1.0) - npfloat(SOC_DEBIT_MULTIPLIER) * soc_frac
+    elif soc_frac > npfloat(0.0):
+        return max(npfloat(0.0), npfloat(1.0) - npfloat(SOC_CREDIT_MULTIPLIER) * soc_frac)
+    return npfloat(1.0)

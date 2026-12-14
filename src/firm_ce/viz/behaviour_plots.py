@@ -358,7 +358,12 @@ class Behaviour(BehaviourAnalyzer):
                         output_mode=output_mode,
                         col_title=f"{self._format_period_title(p)}{node_tag}",
                         show_legend=(j == n_p - 1),
+                        set_output_ylim=False,
                     )
+                if output_mode == "cf_pct":
+                    axes[1, 0].set_ylim(0.0, 105.0)
+                else:
+                    axes[1, 0].set_ylim(bottom=0.0)
                 out_axes = axes
 
             elif view == "dashboard":
@@ -563,6 +568,8 @@ class Behaviour(BehaviourAnalyzer):
         ax.set_ylabel("Share of Charging Energy (%)" if normalize else "Charging Energy (GWh/yr)")
         if normalize:
             ax.set_ylim(0, 105)
+        else:
+            ax.set_ylim(bottom=0.0)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         ax.grid(True, axis="y", linestyle="--", alpha=0.3)
@@ -617,6 +624,7 @@ class Behaviour(BehaviourAnalyzer):
         output_mode: str,
         col_title: str | None,
         show_legend: bool,
+        set_output_ylim: bool = True,
     ) -> None:
         if diurnal_df.empty:
             for a in (ax_duty, ax_out):
@@ -665,9 +673,12 @@ class Behaviour(BehaviourAnalyzer):
             ax_duty.set_title(f"Duty Cycle: {col_title}")
 
         if output_mode == "cf_pct":
-            ax_out.set_ylim(0.0, 105.0)
+            if set_output_ylim:
+                ax_out.set_ylim(0.0, 105.0)
             ax_out.set_ylabel("Capacity Factor (%)")
         else:
+            if set_output_ylim:
+                ax_out.set_ylim(bottom=0.0)
             ax_out.set_ylabel(f"Output ({self.units})")
 
         if col_title:

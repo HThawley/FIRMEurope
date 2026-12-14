@@ -40,7 +40,8 @@ def UpdateUnbalancedt(solution, t):
 def GetHydroMinGen(solution, t, n, h):
     """Must-run power floor (GW) for hydro asset `h` when natural inflow exceeds remaining reservoir capacity."""
     prev_soc = solution.operations.Soc0_hyd[n, h] if t == 0 else solution.operations.Soc_hyd[t - 1, n, h]
-    excess_p = (prev_soc + solution.static.Infl_hyd[t, n, h] - solution.assets.C_hyd_E[n, h]) / solution.static.resolution
+    excess_e = prev_soc + solution.static.Infl_hyd[t, n, h] - solution.assets.C_hyd_E[n, h]
+    excess_p = excess_e * solution.static.Eff_hyd_dis[h] / solution.static.resolution
     return max(0.0, min(solution.assets.C_hyd_P[n, h], excess_p))
 
 
@@ -140,7 +141,10 @@ def _discharge_local_hydro_tier(solution, t, n, h, unbal):
     res = solution.static.resolution
     prev_soc = solution.operations.Soc0_hyd[n, h] if t == 0 else solution.operations.Soc_hyd[t - 1, n, h]
     rem_p = solution.assets.C_hyd_P[n, h] - solution.operations.P_hyd[t, n, h]
-    rem_e = (prev_soc + solution.static.Infl_hyd[t, n, h]) / res - solution.operations.P_hyd[t, n, h]
+    rem_e = (
+        (prev_soc + solution.static.Infl_hyd[t, n, h]) * solution.static.Eff_hyd_dis[h] / res
+        - solution.operations.P_hyd[t, n, h]
+    )
     discharge_amt = max(0.0, min(unbal, rem_p, rem_e))
     solution.operations.P_hyd[t, n, h] += discharge_amt
     return unbal - discharge_amt
@@ -280,7 +284,7 @@ def GetLongDurSurplust(solution, t, Msurplust):
     has_surplus = False
     for n in range(solution.static.N_nodes):
         prev_hyd = solution.operations.Soc0_hyd[n, 1] if t == 0 else solution.operations.Soc_hyd[t - 1, n, 1]
-        discharge_cap_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, 1]) / res
+        discharge_cap_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, 1]) * solution.static.Eff_hyd_dis[1] / res
         hyd_cap = solution.assets.C_hyd_P[n, 1]
         if discharge_cap_hyd < hyd_cap:
             hyd_cap = discharge_cap_hyd
@@ -314,7 +318,7 @@ def GetShortDurSurplust(solution, t, Msurplust):
     has_surplus = False
     for n in range(solution.static.N_nodes):
         prev_hyd = solution.operations.Soc0_hyd[n, 0] if t == 0 else solution.operations.Soc_hyd[t - 1, n, 0]
-        discharge_cap_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, 0]) / res
+        discharge_cap_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, 0]) * solution.static.Eff_hyd_dis[0] / res
         hyd_cap = solution.assets.C_hyd_P[n, 0]
         if discharge_cap_hyd < hyd_cap:
             hyd_cap = discharge_cap_hyd
@@ -372,7 +376,7 @@ def CommitTrickle(solution, t):
             unbal += solution.operations.P_charge[t, n, s] - solution.operations.P_discharge[t, n, s]
         for h in range(solution.static.N_hyd):
             prev_hyd = solution.operations.Soc0_hyd[n, h] if t == 0 else solution.operations.Soc_hyd[t - 1, n, h]
-            max_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, h]) / res
+            max_hyd = (prev_hyd + solution.static.Infl_hyd[t, n, h]) * solution.static.Eff_hyd_dis[h] / res
             if max_hyd < zero:
                 max_hyd = zero
             if solution.operations.P_hyd[t, n, h] > max_hyd:
@@ -411,7 +415,11 @@ def UpdateSOCt(solution, t):
             prev_hyd = (
                 solution.operations.Soc0_hyd[n, h] if t == 0 else solution.operations.Soc_hyd[t - 1, n, h]
             )
-            theoretical_soc = prev_hyd + solution.static.Infl_hyd[t, n, h] - (solution.operations.P_hyd[t, n, h] * res)
+            theoretical_soc = (
+                prev_hyd
+                + solution.static.Infl_hyd[t, n, h]
+                - (solution.operations.P_hyd[t, n, h] / solution.static.Eff_hyd_dis[h] * res)
+            )
             solution.operations.Spill_hyd[t, n, h] = max(0.0, theoretical_soc - solution.assets.C_hyd_E[n, h])
             solution.operations.Soc_hyd[t, n, h] = min(solution.assets.C_hyd_E[n, h], theoretical_soc)
 

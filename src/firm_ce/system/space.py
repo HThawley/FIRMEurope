@@ -244,6 +244,7 @@ def assign_unit_type_idx(fleet, network, backend: str) -> tuple[Dict[str, int], 
             "biomass",
             "biogas",
             "ocgt",
+            "soc_delta",
         ]
         unit_type_idx = {ut: idx for idx, ut in enumerate(tensor_unit_types, start=2)}
         details_length = 2 + len(tensor_unit_types)
@@ -271,6 +272,9 @@ def assign_unit_type_idx(fleet, network, backend: str) -> tuple[Dict[str, int], 
     for t in line_types:
         unit_type_idx[t] = current_idx
         current_idx += 1
+
+    unit_type_idx["soc_delta"] = current_idx
+    current_idx += 1
 
     details_length = current_idx
 

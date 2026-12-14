@@ -30,8 +30,8 @@ def set_year_first_block(static_instance: ScenarioParameters_InstanceType, block
     for i in range(static_instance.year_count):
         static_instance.year_first_t[i] = blocks_per_day * (i * 365 + leap_days)
 
-        year = static_instance.first_year + i
-        if LEAPDAYS and (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)):
+        feb_year = (static_instance.start_year + i) if static_instance.start_month <= 2 else (static_instance.start_year + i + 1)
+        if LEAPDAYS and (feb_year % 4 == 0 and (feb_year % 100 != 0 or feb_year % 400 == 0)):
             leap_days += 1
     return None
 

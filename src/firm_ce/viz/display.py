@@ -52,25 +52,37 @@ class Display:
     ):
         self.scenario = scenario
         self.config = config
-        self.mhmga = self.config.type == "mhmga"
+        self.mhmga = str(self.config.type).startswith("mhmga")
         self.style = PlotStyle()
 
         self.noptima: List[object] = []
         self.solution: object = None
+        self._summary_cache: Dict[int, object] = {}
 
         if self.mhmga:
             if noptima is None:
                 noptima = getattr(scenario, "noptima", None) or getattr(scenario, "noptimaTensors", None)
-            if noptima:
+            if isinstance(noptima, np.ndarray):
+                sols, _ = self.scenario.build_and_evaluate_noptima(noptima, retain=False, output="summary")
+                self.noptima = list(sols)
+            elif noptima:
                 for sol in noptima:
-                    self._ensure_evaluated(sol)
+                    if isinstance(sol, np.ndarray):
+                        sol, _ = self.scenario.build_and_evaluate_solution(sol, retain=False, output="summary")
+                    else:
+                        self._ensure_evaluated(sol)
                     self.noptima.append(sol)
             else:
                 self._read_and_evaluate_noptima()
             self.solution = self.noptima[0]
         else:
             if solution is not None:
-                self.solution = solution
+                if isinstance(solution, np.ndarray):
+                    self.solution, _ = self.scenario.build_and_evaluate_solution(
+                        solution, retain=False, output="summary"
+                    )
+                else:
+                    self.solution = solution
             elif getattr(scenario, "solution", None) is not None:
                 self.solution = scenario.solution
             elif getattr(scenario, "solutionTensor", None) is not None:
@@ -81,8 +93,10 @@ class Display:
                 self._read_and_evaluate_optimum()
             self._ensure_evaluated(self.solution)
 
-        self._persistent_solution_ids = {id(s) for s in self.noptima if isinstance(s, Solution)}
-        if isinstance(self.solution, Solution):
+        self._persistent_solution_ids = {
+            id(s) for s in self.noptima if isinstance(s, Solution) or getattr(s, "is_summary", False)
+        }
+        if isinstance(self.solution, Solution) or getattr(self.solution, "is_summary", False):
             self._persistent_solution_ids.add(id(self.solution))
         self._accessor_cache: Dict[int, Accessor] = {}
         self._load_map_data(map_path)
@@ -137,12 +151,22 @@ class Display:
         else:
             evaluate(sol)
 
-    def _to_scalar_if_needed(self, sol: object) -> Solution:
+    def _to_scalar_if_needed(self, sol: object) -> object:
+        if isinstance(sol, np.ndarray):
+            summary, _ = self.scenario.build_and_evaluate_solution(sol, retain=False, output="summary")
+            return summary
+        if getattr(sol, "is_summary", False):
+            return sol
         self._ensure_evaluated(sol)
         if self._is_tensor_solution(sol):
-            from firm_ce.tensor.to_scalar import map_tensor_to_scalar
+            sol_id = id(sol)
+            if sol_id not in self._summary_cache:
+                from firm_ce.analysis.solution_summary import summarize_tensor_solution
 
-            return map_tensor_to_scalar(self.scenario, sol)
+                summary = summarize_tensor_solution(self.scenario, sol)
+                self._summary_cache[sol_id] = summary
+                self._persistent_solution_ids.add(id(summary))
+            return self._summary_cache[sol_id]
         return sol
 
     def _get_accessor(self, solution: Solution) -> Accessor:

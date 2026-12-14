@@ -83,6 +83,7 @@ def _summarise(sol) -> dict:
         aaph_gen=sol.nodal_aaph_gen.copy(),
         eph_gen=sol.nodal_eph_gen.copy(),
         clphes_gen=clphes_gen,
+        soc_mult=float(getattr(sol, "soc_cost_multiplier", 1.0)),
         feasible=bool(sol.feasible),
         penalties=float(sol.penalties),
         lcoe=float(sol.lcoe),
@@ -93,11 +94,12 @@ def _summarise(sol) -> dict:
 def cost_terms(q: dict, static) -> list[tuple[str, np.ndarray]]:
     """(parameter_name, per-element $/yr) for every cost parameter in CalculateCost."""
     c, E = static.costs, q["E"]
+    soc_mult = float(q.get("soc_mult", 1.0))
 
     def f(x):
         return np.asarray(x, dtype=np.float64)
 
-    return [
+    raw_terms = [
         # ---- fixed (capacity x $/unit) ----
         ("F_pfix", f(q["C_pfix"]) * f(c.F_pfix)),
         ("F_psat", f(q["C_psat"]) * f(c.F_psat)),
@@ -125,6 +127,7 @@ def cost_terms(q: dict, static) -> list[tuple[str, np.ndarray]]:
         # ---- legacy fleet (lumped scalar in StaticTensor) ----
         ("legacy", np.array([float(static.legacy_costs)])),
     ]
+    return [(name, arr * soc_mult) for name, arr in raw_terms]
 
 
 def build_component_matrix(summaries: list[dict], static, cfg: MCConfig):
@@ -201,12 +204,15 @@ def run_monte_carlo(
     df: pd.DataFrame = None,
     cfg: MCConfig | None = None,
     plot: bool = True,
+    xs: np.ndarray | None = None,
 ):
     """
-    Runs the Monte-Carlo cost-uncertainty analysis on a list of pre-evaluated solutions.
-    Supports both `scenario.noptimaTensors` (zero re-simulation) and `scenario.noptima`
-    (stream-evaluated one-by-one through a single reusable `SolutionTensor` to avoid holding
-    both tensor and scalar representations in RAM simultaneously).
+    Runs the Monte-Carlo cost-uncertainty analysis on pre-evaluated solutions or raw
+    decision vectors `xs`. Supports:
+      1. `SolutionSummary` objects in `scenario.noptima` with pre-extracted `mc_summary` (zero re-simulation),
+      2. `scenario.noptimaTensors` (zero re-simulation),
+      3. `scenario.noptima` or raw `xs` (stream-evaluated one-by-one through a single reusable
+         `SolutionTensor` to keep RAM O(1)).
     """
     cfg = cfg or MCConfig()
     if getattr(scenario, "staticTensor", None) is None:
@@ -222,31 +228,48 @@ def run_monte_carlo(
     out_dir = os.path.join(scenario.solution_dir, "monte_carlo")
     os.makedirs(out_dir, exist_ok=True)
 
-    if noptima_tensors:
+    def _stream_xs(x_vectors: list[np.ndarray]) -> list[dict]:
+        from firm_ce.common.typing import npfloat
+        from firm_ce.tensor.solution import EvaluateTensor, ResetSolution, SolutionTensor
+
+        if len(x_vectors) == 0:
+            raise ValueError("No alternatives selected for Monte-Carlo cost-uncertainty analysis.")
+
+        first_x = np.asarray(x_vectors[0], dtype=npfloat)
+        sol_t = SolutionTensor(first_x, static)
+        out = []
+        for idx_pos, xm in enumerate(x_vectors):
+            if idx_pos > 0:
+                ResetSolution(sol_t, np.asarray(xm, dtype=npfloat))
+            EvaluateTensor(sol_t)
+            out.append(_summarise(sol_t))
+        del sol_t
+        return out
+
+    if xs is not None:
+        xs_arr = np.asarray(xs)
+        if xs_arr.ndim == 1:
+            xs_arr = xs_arr.reshape(1, -1)
+        if mhmga_indices is None:
+            mhmga_indices = list(range(len(xs_arr)))
+        summaries = _stream_xs([xs_arr[m] for m in mhmga_indices])
+    elif noptima_scalars and all(
+        getattr(noptima_scalars[m], "mc_summary", None) is not None
+        for m in (range(len(noptima_scalars)) if mhmga_indices is None else mhmga_indices)
+    ):
+        if mhmga_indices is None:
+            mhmga_indices = list(range(len(noptima_scalars)))
+        summaries = [noptima_scalars[m].mc_summary for m in mhmga_indices]
+    elif noptima_tensors:
         if mhmga_indices is None:
             mhmga_indices = list(range(len(noptima_tensors)))
         summaries = [_summarise(noptima_tensors[m]) for m in mhmga_indices]
     elif noptima_scalars:
-        from firm_ce.common.typing import npfloat
-        from firm_ce.tensor.solution import EvaluateTensor, ResetSolution, SolutionTensor
-
         if mhmga_indices is None:
             mhmga_indices = list(range(len(noptima_scalars)))
-        if len(mhmga_indices) == 0:
-            raise ValueError("No alternatives selected for Monte-Carlo cost-uncertainty analysis.")
-
-        first_x = np.asarray(noptima_scalars[mhmga_indices[0]].x, dtype=npfloat)
-        sol_t = SolutionTensor(first_x, static)
-        summaries = []
-        for idx_pos, m in enumerate(mhmga_indices):
-            if idx_pos > 0:
-                xm = np.asarray(noptima_scalars[m].x, dtype=npfloat)
-                ResetSolution(sol_t, xm)
-            EvaluateTensor(sol_t)
-            summaries.append(_summarise(sol_t))
-        del sol_t
+        summaries = _stream_xs([noptima_scalars[m].x for m in mhmga_indices])
     else:
-        raise ValueError("Scenario has neither 'noptimaTensors' nor 'noptima' populated.")
+        raise ValueError("Scenario has neither 'noptimaTensors' nor 'noptima' populated, and no 'xs' provided.")
 
     if df is not None and "objective" in df.columns:
         sim_lcoe = np.array([q["lcoe"] for q in summaries])

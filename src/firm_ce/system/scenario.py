@@ -18,6 +18,7 @@ from firm_ce.io.traces import (
     load_datafiles_to_generators,
     load_datafiles_to_network,
     load_datafiles_to_storages,
+    peek_scenario_data_bounds,
     unload_data_from_fuels,
     unload_data_from_generators,
     unload_data_from_network,
@@ -70,6 +71,7 @@ class Scenario:
             len(self.network.nodes),
             self.config.limit_timesteps,
             self.config.interval_aggregation,
+            data_bounds=self._get_period_data_bounds(),
         )
         self.fleet = construct_Fleet_object(
             self.get_scenario_dicts(model_data.generators),
@@ -192,20 +194,23 @@ class Scenario:
     def load_datafiles(self) -> None:
         datafiles = self._get_datafiles(self.model_data.datafiles, self.model_data.data_directory)
 
-        yeartuple = None
+        period = (
+            int(self.static.start_year),
+            int(self.static.start_month),
+            int(self.static.year_count),
+        )
 
         if self.config.limit_timesteps is not None:
-            self.logger.info(f"Slicing data to first {self.config.limit_timesteps} timesteps per config file.")
-        else:
-            firstyear = self.scenario_data.get("firstyear", "auto")
-            finalyear = self.scenario_data.get("finalyear", "auto")
-            yeartuple = firstyear, finalyear
+            self.logger.info(
+                f"Slicing data to first {self.config.limit_timesteps} timesteps from "
+                f"{period[0]:04d}-{period[1]:02d} per config file."
+            )
 
         load_datafiles_to_network(
             self.network,
             datafiles,
             self.config.limit_timesteps,
-            yeartuple,
+            period,
             self.config.demand_multiple,
             self.config.interval_aggregation,
         )
@@ -214,20 +219,20 @@ class Scenario:
             datafiles,
             self.static.resolution,
             self.config.limit_timesteps,
-            yeartuple,
+            period,
             self.config.interval_aggregation,
         )
         load_datafiles_to_fuels(
             self.fleet,
             datafiles,
-            yeartuple,
+            period,
             self.config.interval_aggregation,
         )
         load_datafiles_to_storages(
             self.fleet,
             datafiles,
             self.config.limit_timesteps,
-            yeartuple,
+            period,
             self.config.interval_aggregation,
         )
 
@@ -276,8 +281,29 @@ class Scenario:
             len(self.network.nodes),
             self.config.limit_timesteps,
             self.config.interval_aggregation,
+            data_bounds=self._get_period_data_bounds(),
         )
         return None
+
+    def _get_period_data_bounds(self):
+        needs_bounds = any(
+            int(float(self.scenario_data.get(field, -1))) == -1
+            for field in ("start_year", "start_month", "number_of_years")
+        )
+        if not needs_bounds:
+            return None
+
+        cache = getattr(self.model_data, "_datafile_bounds_cache", None)
+        if cache is None:
+            cache = {}
+            self.model_data._datafile_bounds_cache = cache
+
+        return peek_scenario_data_bounds(
+            self.model_data.datafiles,
+            self.name,
+            self.model_data.data_directory,
+            cache=cache,
+        )
 
     def get_scenario_dicts(self, imported_dict: Dict[str, Dict[str, str]]) -> Dict[str, str]:
         """Extract scenario dict from model dict."""
@@ -357,12 +383,18 @@ class Scenario:
             **hyperparameters,
         )
 
-    def _resolve_output_mode(self, output: str, allow_both: bool = False) -> str:
+    def _resolve_output_mode(self, output: str, allow_both: bool = False, multi_solution: bool = False) -> str:
         mode = output.lower()
-        allowed = ("auto", "scalar", "tensor", "both") if allow_both else ("auto", "scalar", "tensor")
+        allowed = (
+            ("auto", "scalar", "tensor", "summary", "both")
+            if allow_both
+            else ("auto", "scalar", "tensor", "summary")
+        )
         if mode not in allowed:
             raise ValueError(f"Unknown output='{output}'. Expected one of {allowed}.")
         if mode == "auto":
+            if multi_solution:
+                return "summary"
             return "tensor" if self.config.backend == "tensor" else "scalar"
         if self.config.backend == "scalar" and mode in ("tensor", "both"):
             raise ValueError(f"Cannot produce output='{mode}' when config.backend == 'scalar'.")
@@ -371,7 +403,7 @@ class Scenario:
     def build_and_evaluate_solution(self, x, retain: bool = True, output: str = "auto"):
         if not self.data_status:
             raise RuntimeError("Load data first.")
-        mode = self._resolve_output_mode(output, allow_both=True)
+        mode = self._resolve_output_mode(output, allow_both=True, multi_solution=False)
         x = np.asarray(x, dtype=npfloat).reshape(-1)
 
         if self.config.backend == "tensor":
@@ -381,19 +413,25 @@ class Scenario:
             print(f"Building and evaluating tensor solution for scenario: '{self.name}'")
             solutionTensor = SolutionTensor(x, self.staticTensor)
             EvaluateTensor(solutionTensor)
-            if mode in ("both", "scalar"):
-                solution = map_tensor_to_scalar(self, solutionTensor)
-            else:
-                solution = None
-            if mode == "scalar":
+            if mode == "summary":
+                from firm_ce.analysis.solution_summary import summarize_tensor_solution
+
+                solution = summarize_tensor_solution(self, solutionTensor)
                 del solutionTensor
                 solutionTensor = None
+            elif mode in ("both", "scalar"):
+                solution = map_tensor_to_scalar(self, solutionTensor)
+                if mode == "scalar":
+                    del solutionTensor
+                    solutionTensor = None
+            else:
+                solution = None
 
         elif self.config.backend == "scalar":
             from firm_ce.scalar.solution import Solution, evaluate
 
             print(f"Building and evaluating scalar solution for scenario: '{self.name}'")
-            solution = Solution(
+            raw_solution = Solution(
                 x,
                 self.static,
                 self.fleet,
@@ -401,7 +439,14 @@ class Scenario:
                 self.config.balancing_type,
                 self.config.fixed_costs_threshold,
             )
-            evaluate(solution)
+            evaluate(raw_solution)
+            if mode == "summary":
+                from firm_ce.analysis.solution_summary import summarize_scalar_solution
+
+                solution = summarize_scalar_solution(self, raw_solution)
+                del raw_solution
+            else:
+                solution = raw_solution
             solutionTensor = None
         else:
             raise ValueError(f"Unknown config.backend. Got: '{self.config.backend}'")
@@ -419,7 +464,7 @@ class Scenario:
     ):
         if not self.data_status:
             raise RuntimeError("Load data first.")
-        mode = self._resolve_output_mode(output, allow_both=False)
+        mode = self._resolve_output_mode(output, allow_both=False, multi_solution=True)
         if chunk_size is not None and int(chunk_size) < 1:
             raise ValueError(f"chunk_size must be >= 1, got {chunk_size}.")
 
@@ -431,6 +476,33 @@ class Scenario:
             from firm_ce.common.constants import NUM_THREADS
             from firm_ce.tensor.solution import build_eval_and_return_solutions
             from firm_ce.tensor.to_scalar import map_tensor_to_scalar
+
+            if mode == "summary":
+                from firm_ce.analysis.solution_summary import summarize_tensor_solution
+
+                print(f"Building and summarizing tensor noptima for scenario: '{self.name}'")
+                step = int(chunk_size) if chunk_size is not None else max(1, int(NUM_THREADS))
+                solutions = []
+                primary_tensor = None
+                for start in range(0, len(xs), step):
+                    xs_chunk = np.ascontiguousarray(xs[start : start + step], dtype=npfloat)
+                    chunk_dict = build_eval_and_return_solutions(xs_chunk, self.staticTensor)
+                    for j in range(len(xs_chunk)):
+                        key = npintp(j)
+                        sol_t = chunk_dict[key]
+                        solutions.append(summarize_tensor_solution(self, sol_t))
+                        if retain and start == 0 and j == 0:
+                            primary_tensor = sol_t
+                        del chunk_dict[key]
+                        del sol_t
+                    del chunk_dict
+                    gc.collect()
+                if retain:
+                    self.noptima = solutions
+                    self.noptimaTensors = None
+                    self.solution = None
+                    self.solutionTensor = primary_tensor
+                return solutions, None
 
             if mode == "scalar":
                 print(f"Building and evaluating tensor->scalar noptima for scenario: '{self.name}'")
@@ -465,11 +537,59 @@ class Scenario:
                 solutions = None
 
         elif self.config.backend == "scalar":
+            from firm_ce.common.constants import NUM_THREADS
             from firm_ce.scalar.solution import build_eval_and_return_solutions
+
+            if mode == "summary":
+                from firm_ce.analysis.solution_summary import summarize_scalar_solution
+
+                print(f"Building and summarizing scalar noptima for scenario: '{self.name}'")
+                step = int(chunk_size) if chunk_size is not None else max(1, int(NUM_THREADS))
+                solutions = []
+                primary_scalar = None
+                for start in range(0, len(xs), step):
+                    xs_chunk = np.ascontiguousarray(xs[start : start + step], dtype=npfloat)
+                    chunk_dict = build_eval_and_return_solutions(
+                        xs_chunk,
+                        self.static,
+                        self.fleet,
+                        self.network,
+                        self.config.balancing_type,
+                        self.config.fixed_costs_threshold,
+                    )
+                    for j in range(len(xs_chunk)):
+                        sol_s = chunk_dict[j]
+                        solutions.append(summarize_scalar_solution(self, sol_s))
+                        if retain and start == 0 and j == 0:
+                            primary_scalar = sol_s
+                        del chunk_dict[j]
+                        del sol_s
+                    del chunk_dict
+                    gc.collect()
+                if retain:
+                    self.noptima = solutions
+                    self.noptimaTensors = None
+                    self.solution = primary_scalar
+                    self.solutionTensor = None
+                return solutions, None
 
             print(f"Building and evaluating scalar noptima for scenario: '{self.name}'")
             if len(xs) == 0:
                 solutions = []
+            elif chunk_size is not None:
+                step = int(chunk_size)
+                solutions = []
+                for start in range(0, len(xs), step):
+                    xs_chunk = np.ascontiguousarray(xs[start : start + step], dtype=npfloat)
+                    chunk_dict = build_eval_and_return_solutions(
+                        xs_chunk,
+                        self.static,
+                        self.fleet,
+                        self.network,
+                        self.config.balancing_type,
+                        self.config.fixed_costs_threshold,
+                    )
+                    solutions.extend(chunk_dict[j] for j in range(len(xs_chunk)))
             else:
                 sol_dict = build_eval_and_return_solutions(
                     xs,
@@ -502,9 +622,11 @@ class Scenario:
         chunk_size: int | None = None,
     ):
         """
-        Unified entry point for building and evaluating single-time or MHMGA decision vectors
-        while retaining only a single representation (`output='auto'` -> `'tensor'` on the tensor
-        backend, `'scalar'` on the scalar backend) for downstream `analysis` and `viz` consumers.
+        Unified entry point for building and evaluating single-time or MHMGA decision vectors.
+        With `output='auto'`, single-time scenarios retain their native full solution (`'tensor'`
+        or `'scalar'`), while multi-solution MHMGA ensembles default to `'summary'` (~30 KB
+        `SolutionSummary` per alternative in `scenario.noptima` plus a single full index-0
+        `solutionTensor` / `solution` for single-solution diagnostics).
         """
         if not self.data_status:
             self.load_datafiles()

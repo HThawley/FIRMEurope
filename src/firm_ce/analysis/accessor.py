@@ -44,6 +44,7 @@ class Accessor:
         self.solution = solution
         self.resolution = solution.static.resolution
         self._curtailment_cache = {}
+        self._materialized_accessor = None
         self.update_units(units)
 
         self._trace_registry = {
@@ -102,6 +103,8 @@ class Accessor:
             raise ValueError(f"Unknown units for capacity retrieval: {units}")
 
         self.tolerance = TOLERANCE * self.factor
+        if self._materialized_accessor is not None:
+            self._materialized_accessor.update_units(self.factor)
 
     # --- Asset Type Checkers ---
     @staticmethod
@@ -340,9 +343,35 @@ class Accessor:
     def _trace_to_gross(self, trace: NDArray[npfloat]) -> npfloat:
         return np.sum(trace) * self.resolution
 
+    def _resolve_materialized_asset(self, mat_acc: "Accessor", asset: Any) -> Any:
+        if self.is_system(asset):
+            return "system"
+        obj_cls = getattr(asset, "object_class", None)
+        order = getattr(asset, "order", None)
+        sol = mat_acc.solution
+        match obj_cls:
+            case "generator":
+                return sol.fleet.generators[order]
+            case "storage":
+                return sol.fleet.storages[order]
+            case "fuel":
+                return sol.fleet.fuels[order]
+            case "node":
+                return sol.network.nodes[order]
+            case "line":
+                return sol.network.major_lines[order] if getattr(asset, "major", False) else sol.network.minor_lines[order]
+            case _:
+                return asset
+
     def get_trace(self, metric: str, asset: Any = "system") -> NDArray[npfloat]:
         if metric not in self._trace_registry:
             raise ValueError(f"Unknown trace metric: '{metric}'. Valid options: {list(self._trace_registry.keys())}")
+
+        if getattr(self.solution, "is_summary", False):
+            if self._materialized_accessor is None:
+                self._materialized_accessor = Accessor(self.solution.to_scalar(), units=self.factor)
+            target_asset = self._resolve_materialized_asset(self._materialized_accessor, asset)
+            return self._materialized_accessor.get_trace(metric, target_asset)
 
         single_fn, agg_classes = self._trace_registry[metric]
 
@@ -370,6 +399,30 @@ class Accessor:
     def get_gross(self, metric: str, asset: Any = "system") -> npfloat:
         if metric in ("storage_level", "remaining_energy", "retention"):
             raise ValueError(f"Metric '{metric}' is a state/ratio trace and cannot be integrated to gross energy.")
+        if getattr(self.solution, "is_summary", False):
+            if metric not in self._trace_registry:
+                raise ValueError(
+                    f"Unknown trace metric: '{metric}'. Valid options: {list(self._trace_registry.keys())}"
+                )
+            _, agg_classes = self._trace_registry[metric]
+            if self.is_system(asset):
+                if agg_classes is None:
+                    raise ValueError(f"Metric '{metric}' cannot be aggregated to the system level.")
+                total = 0.0
+                for cls in agg_classes:
+                    for a in self.get_assets(cls).values():
+                        total += self.solution.get_entity_gross(metric, a)
+                return npfloat(total * self.factor)
+            if self.is_node(asset):
+                if agg_classes is None or "nodes" in agg_classes:
+                    return npfloat(self.solution.get_entity_gross(metric, asset) * self.factor)
+                if any(cls in ("major_lines", "minor_lines", "fuels") for cls in agg_classes):
+                    raise ValueError(f"Metric '{metric}' is defined on {agg_classes} and cannot be aggregated by Node.")
+                total = 0.0
+                for a in self._get_assets_at_node_cached(asset.id, agg_classes):
+                    total += self.solution.get_entity_gross(metric, a)
+                return npfloat(total * self.factor)
+            return npfloat(self.solution.get_entity_gross(metric, asset) * self.factor)
         return self._trace_to_gross(self.get_trace(metric, asset))
 
     # =========================================================================

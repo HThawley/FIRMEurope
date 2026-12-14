@@ -41,7 +41,7 @@ class Statistics:
         if x is None and solution is None and solutionTensor is None:
             scen_sol = getattr(scenario, "solution", None)
             scen_tensor = getattr(scenario, "solutionTensor", None)
-            if scen_sol is not None:
+            if scen_sol is not None and not getattr(scen_sol, "is_summary", False):
                 self.solution = scen_sol
                 self.solutionTensor = scen_tensor
             elif scen_tensor is not None:
@@ -49,16 +49,22 @@ class Statistics:
                 if not getattr(self.solutionTensor, "evaluated", False):
                     self._evaluate_solutionTensor()
                 self.solution = map_tensor_to_scalar(self.scenario, self.solutionTensor)
+            elif scen_sol is not None and getattr(scen_sol, "is_summary", False):
+                self.solution = scen_sol.to_scalar(self.scenario)
+                self.solutionTensor = scen_tensor
             else:
                 raise ValueError(
                     "Initialise 'scenario.solution' or 'scenario.solutionTensor', "
                     "or provide 'x', 'solution', or 'solutionTensor'."
                 )
         elif solution is not None:
-            self.solution = solution
+            if getattr(solution, "is_summary", False):
+                self.solution = solution.to_scalar(self.scenario)
+            else:
+                self.solution = solution
+                if not getattr(self.solution, "evaluated", False):
+                    self._evaluate_solution()
             self.solutionTensor = solutionTensor
-            if not getattr(self.solution, "evaluated", False):
-                self._evaluate_solution()
         elif solutionTensor is not None:
             self.solutionTensor = solutionTensor
             if not getattr(self.solutionTensor, "evaluated", False):

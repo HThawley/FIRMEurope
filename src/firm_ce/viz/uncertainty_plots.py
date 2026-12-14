@@ -38,6 +38,9 @@ def plot_lcoe_distributions(L, base, labels, opt_idx, nopt_threshold, cfg, path)
         else:
             ax.plot(grid, pdf, color=cmap(i / max(len(pick) - 1, 1)), lw=0.9, alpha=0.55)
 
+    ax.set_xlim(left=min(0.0, lo - pad))
+    ax.set_ylim(bottom=0.0)
+
     if nopt_threshold is not None:
         for a in (ax, axn):
             a.axvline(nopt_threshold, color="k", ls="--", lw=0.8, alpha=0.6)

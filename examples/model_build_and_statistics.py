@@ -159,7 +159,30 @@ def validate_scenario(scenario, write: bool = True) -> None:
 def run_statistics(scenario, write: bool = True) -> None:
     scenario.statistics = Statistics(scenario)
     print(f"Generating statistics for scenario {scenario.name}")
-    scenario.statistics.generate_result_files(write=write, delete=True)
+    # scenario.statistics.generate_result_files(write=write, delete=True)
+
+    scenario.statistics.generate_result_files(
+        write=write,
+        delete=True,
+        file=[
+            "x_abs",
+            "x_rel",
+            "nodal_capacity_matrix",
+            "summary_ASSETS",
+            "summary_NODES",
+            "summary_UNIT_TYPES",
+            "capacities_ASSETS",
+            "capacities_NODES",
+            "capacities_UNIT_TYPES",
+            "components_ASSETS",
+            "components_NODES",
+            "components_UNIT_TYPES",
+            "levelised_cost_ASSETS",
+            "levelised_cost_NODES",
+            "levelised_cost_UNIT_TYPES",
+            "energy_balance_SYSTEM",
+        ]
+    )
 
 
 def run_cost_monte_carlo(
@@ -434,21 +457,22 @@ def plot_behaviours(scenario, idx: int = 0):
         rechargeable_only=True,
     )
 
-    # 9. Print tabular summary of Gas run hours/yr, duty cycle (%), overall CF (%),
-    #    and average output (GW & % CF) while online across the top gas-capacity countries
-    gas_summary_by_node, _ = behav.compute_capacity_factor_metrics(
-        technologies="ocgt",
-        period="all",
-        assets=("generators",),
-        group_by="node",
-    )
-    print("\n--- Fossil Gas Operational Summary by Node (Top 10 by Capacity) ---")
-    print(
-        gas_summary_by_node.sort_values("capacity_gw", ascending=False)
-        .head(10)
-        .round(2)
-        .to_string()
-    )
+    if scenario.name not in ("7pczc", "zerocarbon"):
+        # 9. Print tabular summary of Gas run hours/yr, duty cycle (%), overall CF (%),
+        #    and average output (GW & % CF) while online across the top gas-capacity countries
+        gas_summary_by_node, _ = behav.compute_capacity_factor_metrics(
+            technologies="ocgt",
+            period="all",
+            assets=("generators",),
+            group_by="node",
+        )
+        print("\n--- Fossil Gas Operational Summary by Node (Top 10 by Capacity) ---")
+        print(
+            gas_summary_by_node.sort_values("capacity_gw", ascending=False)
+            .head(10)
+            .round(2)
+            .to_string()
+        )
 
     # 10. 3-Panel System Dashboard for Gas & Peakers (Bioenergy + Fossil Gas):
     #    Panel 1: Run hours/yr, Duty Cycle (%), CF While On (%), Overall CF (%)
@@ -476,31 +500,46 @@ def plot_behaviours(scenario, idx: int = 0):
         output_mode="power",   # Shows GW output while on (solid) vs overall (dashed)
     )
 
+    # 12. Seasonal diurnal comparison (Winter vs Summer) of Gas across major nodes
+    behav.plot_capacity_factors(
+        technologies="nuke_all",
+        periods="all",
+        nodes="all",
+        assets=("generators",),
+        group_by="node",
+        aggregate=True,
+        view="dashboard",
+        output_mode="power",
+    )
+
     plt.show()
 
 
 if __name__ == "__main__":
-    RUN_MODE = r"results\firmeur_35_7pc_20261201_160423"
+    RUN_MODE = r"results\firmeur_dach_5yr_20261211_145249"
 
     start_time = time.time()
     model = Model(model_location=RUN_MODE)
     print(f"Model build time: {time.time() - start_time:.4f} seconds")
 
-    for name in ("7percent",):
+    for name in ("7percent", "7pczc", "test"):
         scenario = model.scenarios[name]
-        scenario.load_datafiles()
 
+        if not os.path.exists(scenario.solution_dir):
+            continue
+
+        scenario.load_datafiles()
         xs = get_x(scenario, RUN_MODE)
 
         indices = None
         if scenario.config.type.startswith("mhmga"):
-            # indices = get_diverse_indices(scenario, xs, 47)
-            indices = list(range(7))
+            # indices = get_diverse_indices(scenario, xs, 5)
+            indices = list(range(len(xs)))
             # indices = [0]
 
         scenario.build_and_evaluate_solutions(xs, mhmga_indices=indices, skip_duplicates=True)
-        run_statistics(scenario, write=True)
-        raise KeyboardInterrupt
+        # run_statistics(scenario, write=True)
+        # raise KeyboardInterrupt
 
         run_cost_monte_carlo(scenario, n_samples=10_000, rel_halfwidth=0.2)
         plot_solutions(scenario, mga_rel=1.11)

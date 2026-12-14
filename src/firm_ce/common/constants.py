@@ -105,6 +105,8 @@ elif BITDEPTH == 32:
 else:
     raise ValueError(f"BITDEPTH must be 32 or 64. Got {BITDEPTH}")
 PENALTY_MULTIPLIER = 1e6
+SOC_DEBIT_MULTIPLIER = 3.0
+SOC_CREDIT_MULTIPLIER = 0.25
 VALIDATION_TOL = 1e-2
 NUM_THREADS = int(os.getenv("NUM_THREADS", os.cpu_count()))
 FASTMATH = True

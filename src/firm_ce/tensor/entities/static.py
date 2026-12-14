@@ -57,7 +57,11 @@ if JIT_ENABLED:
         # -- Efficiencies --
         # (N_stor,)
         ("Eff_stor_chg", nbfloat[:]),
+        # (N_stor,)
+        ("Eff_stor_chg", nbfloat[:]),
         ("Eff_stor_dis", nbfloat[:]),
+        # (N_hyd,)
+        ("Eff_hyd_dis", nbfloat[:]),
         # (N_hvi,)
         ("Eff_lines", nbfloat[:]),
         # -- Capacity Factor & Natural Inflow Time Series --
@@ -309,9 +313,19 @@ class StaticTensor:
         self.Eff_stor_chg = np.zeros(self.N_stor, npfloat)
         self.Eff_stor_dis = np.zeros(self.N_stor, npfloat)
         storage_type_count = np.zeros(self.N_stor, npint)
+        self.Eff_hyd_dis = np.zeros(self.N_hyd, npfloat)
+        hyd_type_count = np.zeros(self.N_hyd, npint)
 
         for sto in fleet.storages.values():
-            if sto.unit_type == "olphes":
+            if sto.unit_type == "pond":
+                self.Eff_hyd_dis[0] += sto.discharge_efficiency
+                hyd_type_count[0] += 1
+                continue
+            elif sto.unit_type == "hydro":
+                self.Eff_hyd_dis[1] += sto.discharge_efficiency
+                hyd_type_count[1] += 1
+                continue
+            elif sto.unit_type == "olphes":
                 s = 0  # Legacy open-loop PHES
             elif sto.unit_type in ("clphes", "aa_phes", "e_phes"):
                 s = 1  # Legacy closed-loop + new-build closed-loop PHES
@@ -332,6 +346,12 @@ class StaticTensor:
             else:
                 self.Eff_stor_chg[s] = 0.85
                 self.Eff_stor_dis[s] = 0.85
+
+        for h in range(self.N_hyd):
+            if hyd_type_count[h] > 0:
+                self.Eff_hyd_dis[h] /= hyd_type_count[h]
+            else:
+                self.Eff_hyd_dis[h] = 0.85
 
         self.Ex_ror = np.zeros(self.N_nodes, npfloat)
         self.Ex_nuke = np.zeros(self.N_nodes, npfloat)

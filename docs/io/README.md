@@ -20,7 +20,8 @@ The `firm_ce.io` subpackage manages all disk input/output operations: importing 
 
 ### 4. [`traces.py`](./src/firm_ce/io/traces.py)
 - **`aggregate_trace(trace, factor, method)`**: Downsamples 1D time-series arrays by an integer `interval_aggregation` factor using `"mean"` or `"sum"`.
-- **`select_datafile(...)`**: Matches an entity name and datafile type to its imported `DataFile`, slices by `limit_timesteps` or `(firstyear, finalyear)`, applies unit scaling (`G`, `M`, `k`, `T`, `C`), and aggregates intervals.
+- **`peek_csv_date_bounds(...)` / `peek_scenario_data_bounds(...)`**: Rapidly inspects CSV header/tail date coverage to resolve `-1` sentinels in `(start_year, start_month, number_of_years)` without loading full time-series arrays.
+- **`select_datafile(...)`**: Matches an entity name and datafile type to its imported `DataFile`, slices by `limit_timesteps` or `(start_year, start_month, number_of_years)`, applies unit scaling (`G`, `M`, `k`, `T`, `C`), and aggregates intervals.
 - **`load_datafiles_to_network` / `load_datafiles_to_generators` / `load_datafiles_to_fuels` / `load_datafiles_to_storages`** and corresponding **`unload_data_from_*`** functions: Populate and clear time-series arrays on static `@jitclass` instances.
 
 ### 5. [`binary_logs.py`](./src/firm_ce/io/binary_logs.py)

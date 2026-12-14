@@ -52,20 +52,21 @@ def test_get_hydro_and_phes_min_gen(make_solution):
     sol = make_solution(intervals=1, nodes=1, lines=[], resolution=2.0)
     s, a, o = sol.static, sol.assets, sol.operations
 
-    # Hydro h=0: capacity E = 10 GWh, P = 3 GW, prev_soc = 8 GWh
+    # Hydro h=0: capacity E = 10 GWh, P = 3 GW, prev_soc = 8 GWh, dis_eff = 0.8
     a.C_hyd_E[0, 0] = 10.0
     a.C_hyd_P[0, 0] = 3.0
     o.Soc0_hyd[0, 0] = 8.0
+    s.Eff_hyd_dis[0] = 0.8
 
     # Case 1: Inflow = 1.5 GWh -> total 9.5 <= 10.0 -> min gen = 0
     s.Infl_hyd[0, 0, 0] = 1.5
     assert GetHydroMinGen(sol, 0, 0, 0) == pytest.approx(0.0, abs=1e-6)
 
-    # Case 2: Inflow = 6.0 GWh -> excess = 4.0 GWh over 2.0 h = 2.0 GW (<= 3.0 GW cap)
+    # Case 2: Inflow = 6.0 GWh -> excess = 4.0 GWh -> power = 4.0 * 0.8 / 2.0 = 1.6 GW (<= 3.0 GW cap)
     s.Infl_hyd[0, 0, 0] = 6.0
-    assert GetHydroMinGen(sol, 0, 0, 0) == pytest.approx(2.0, abs=1e-5)
+    assert GetHydroMinGen(sol, 0, 0, 0) == pytest.approx(1.6, abs=1e-5)
 
-    # Case 3: Inflow = 12.0 GWh -> excess = 10.0 GWh over 2.0 h = 5.0 GW -> capped at C_hyd_P = 3.0 GW
+    # Case 3: Inflow = 12.0 GWh -> excess = 10.0 GWh -> power = 10.0 * 0.8 / 2.0 = 4.0 GW -> capped at C_hyd_P = 3.0 GW
     s.Infl_hyd[0, 0, 0] = 12.0
     assert GetHydroMinGen(sol, 0, 0, 0) == pytest.approx(3.0, abs=1e-5)
 
@@ -83,7 +84,8 @@ def test_get_naive_curtail_deficit(make_solution):
     sol = make_solution(intervals=1, nodes=2, lines=[])
     s, a, o = sol.static, sol.assets, sol.operations
 
-    # Node 0: netload = 5.0, pondage must-run = 1.5 -> deficit = 3.5
+    # Node 0: netload = 5.0, pondage excess = 1.5 GWh * eff 1.0 = 1.5 GW -> deficit = 3.5
+    s.Eff_hyd_dis[:] = 1.0
     o.P_netload[0, 0] = 5.0
     a.C_hyd_E[0, 0], a.C_hyd_P[0, 0], o.Soc0_hyd[0, 0], s.Infl_hyd[0, 0, 0] = 10.0, 5.0, 9.0, 2.5
 
@@ -135,6 +137,7 @@ def test_update_local_discharge_merit_order(make_solution):
     sol = make_solution(intervals=1, nodes=1, lines=[])
     s, a, o = sol.static, sol.assets, sol.operations
     s.Eff_stor_dis[:] = 1.0
+    s.Eff_hyd_dis[:] = 1.0
 
     # Give each of the 6 tiers 1.0 GW of available discharge capability
     a.C_hyd_P[0, 0], a.C_hyd_E[0, 0], o.Soc0_hyd[0, 0] = 1.0, 10.0, 5.0
@@ -171,6 +174,7 @@ def test_get_short_and_long_dur_surplus(make_solution):
     sol = make_solution(intervals=1, nodes=1, lines=[])
     s, a, o = sol.static, sol.assets, sol.operations
     s.Eff_stor_dis[:] = 1.0
+    s.Eff_hyd_dis[:] = 1.0
 
     # Short duration: pondage (h=0) = 1.0, B2 (s=3) = 2.0, B4 (s=2) = 3.0 -> sum = 6.0
     a.C_hyd_P[0, 0], o.Soc0_hyd[0, 0] = 1.0, 10.0
@@ -196,12 +200,14 @@ def test_update_soc_t_and_spillage(make_solution):
     s, a, o = sol.static, sol.assets, sol.operations
     s.Eff_stor_chg[:] = 0.8
     s.Eff_stor_dis[:] = 0.8
+    s.Eff_hyd_dis[:] = 0.8
 
-    # Hydro h=0: init = 9.0, inflow = 3.0, discharge = 1.0 -> theoretical = 11.0, cap = 10.0 -> spill = 1.0
+    # Hydro h=0: init = 9.0, inflow = 3.0, discharge = 0.8 GW (draws 0.8 / 0.8 = 1.0 GWh)
+    # -> theoretical = 11.0, cap = 10.0 -> spill = 1.0
     a.C_hyd_E[0, 0] = 10.0
     o.Soc0_hyd[0, 0] = 9.0
     s.Infl_hyd[0, 0, 0] = 3.0
-    o.P_hyd[0, 0, 0] = 1.0
+    o.P_hyd[0, 0, 0] = 0.8
 
     # Open-loop PHES s=0: init = 8.0, inflow = 5.0, charge = 0, dis = 0 -> theoretical = 13.0, cap = 10.0 -> spill = 3.0
     a.C_stor_E[0, 0] = 10.0
@@ -253,6 +259,7 @@ def test_commit_trickle_clamps_to_physical_energy_bounds(make_solution):
     s, a, o = sol.static, sol.assets, sol.operations
     s.Eff_stor_chg[:] = 0.8
     s.Eff_stor_dis[:] = 0.8
+    s.Eff_hyd_dis[:] = 0.8
 
     # s=3 (bess2h): prev_soc = 1.0 GWh -> max_dis = 1.0 * 0.8 / 2.0 = 0.4 GW
     a.C_stor_P[0, 3], a.C_stor_E[0, 3] = 5.0, 10.0
@@ -264,10 +271,10 @@ def test_commit_trickle_clamps_to_physical_energy_bounds(make_solution):
     o.Soc_stor[0, 0, 2] = 9.2
     o.P_charge[1, 0, 2] = 2.0  # Exceeds max_chg (0.5 GW)
 
-    # h=1 (reservoir): prev_hyd = 0.5 GWh, inflow = 0.1 GWh -> max_hyd = 0.6 / 2.0 = 0.3 GW
+    # h=1 (reservoir): prev_hyd = 0.5 GWh, inflow = 0.25 GWh (0.75 GWh water * 0.8 eff / 2.0 h -> max_hyd = 0.3 GW)
     a.C_hyd_P[0, 1], a.C_hyd_E[0, 1] = 5.0, 50.0
     o.Soc_hyd[0, 0, 1] = 0.5
-    s.Infl_hyd[1, 0, 1] = 0.1
+    s.Infl_hyd[1, 0, 1] = 0.25
     o.P_hyd[1, 0, 1] = 0.8  # Exceeds max_hyd (0.3 GW)
 
     o.P_unbalanced[1, 0] = 0.0

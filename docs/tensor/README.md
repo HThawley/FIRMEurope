@@ -30,7 +30,7 @@ All domain attributes in `StaticTensor`, `CostTensor`, `AssetTensor`, and `Opera
 - **`V_<stem>`** (`solution.static.costs`): Variable cost coefficients (VOM + fuel) (`V_pfix`, `V_psat`, `V_offw`, `V_onsw`, `V_biog`, `V_biom`, `V_ocgt`, `V_nuke`, `V_nlte`, `V_phes`, `V_b4`, `V_b2`, `V_lines`).
 - **`Cf_<stem>[_sum]`** (`solution.static`): Exogenous dimensionless capacity factor traces `(N_intervals, N_nodes)` (`Cf_pfix`, `Cf_psat`, `Cf_offw`, `Cf_onsw`, `Cf_nuke`, `Cf_nlte`) and horizon sums `(N_nodes,)` (`Cf_pfix_sum`, ...).
 - **`Infl_<stem>`** (`solution.static`): Exogenous natural inflow energy traces in GWh/interval (`Infl_phes`, `Infl_hyd`).
-- **`Eff_<stem>[_<chg|dis>]`** (`solution.static`): Efficiency vectors (`Eff_stor_chg`, `Eff_stor_dis`, `Eff_lines`).
+- **`Eff_<stem>[_<chg|dis>]`** (`solution.static`): Efficiency vectors (`Eff_stor_chg`, `Eff_stor_dis`, `Eff_hyd_dis`, `Eff_lines`).
 - **`B_<stem>`** (`solution.static`): Annual flexible fuel budgets `B_peak (N_years, N_peak - 1)` in GWh/year (`0` = biomass, `1` = biogas).
 - **`Avail_<stem>` / `Min_<stem>` / `Init_soc_<stem>`** (`solution.static`): Generator availability derating (`Avail_base`, `Avail_peak`), baseload must-run floor (`Min_base`), and storage/hydro initial SOC fractions (`Init_soc_stor`, `Init_soc_hyd`).
 - **`R_<stem>_mask`** (`solution.static`): Nodal technology presence masks (`R_nuke_mask`, `R_nlte_mask`).
@@ -91,7 +91,7 @@ All domain attributes in `StaticTensor`, `CostTensor`, `AssetTensor`, and `Opera
 
 ### 3. [`solution.py`](./src/firm_ce/tensor/solution.py)
 - **`SolutionTensor` (`@jitclass`)**: Combines `StaticTensor`, `AssetTensor`, `OperationTensor`, and `nodal_energy`.
-- **`EvaluateTensor` & `CalculateCost`**: Runs `Simulate(solution)`, accumulates nodal energy components in a single pass, apportions new PHES via `apportion_new_phes`, and computes `total_annual_cost` and `lcoe`.
+- **`EvaluateTensor` & `CalculateCost`**: Runs `Simulate(solution)`, accumulates nodal energy components in a single pass, apportions new PHES via `apportion_new_phes`, applies the pooled asymmetric LCOE-scaled end-of-horizon SOC debit/credit (`compute_soc_cost_multiplier`), and computes `total_annual_cost` and `lcoe`.
 - **`ExtractDetailsTensor` / `ExtractEnergySpaceTensor` / `EvaluateTensorFromDetails` / `prep_solution_for_postprocessing`**.
 
 ### 4. [`wrappers.py`](./src/firm_ce/tensor/wrappers.py)
