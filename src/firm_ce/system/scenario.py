@@ -400,7 +400,13 @@ class Scenario:
             raise ValueError(f"Cannot produce output='{mode}' when config.backend == 'scalar'.")
         return mode
 
-    def build_and_evaluate_solution(self, x, retain: bool = True, output: str = "auto"):
+    def build_and_evaluate_solution(
+        self,
+        x,
+        retain: bool = True,
+        output: str = "auto",
+        log: bool = True
+    ):
         if not self.data_status:
             raise RuntimeError("Load data first.")
         mode = self._resolve_output_mode(output, allow_both=True, multi_solution=False)
@@ -410,9 +416,12 @@ class Scenario:
             from firm_ce.tensor.solution import EvaluateTensor, SolutionTensor
             from firm_ce.tensor.to_scalar import map_tensor_to_scalar
 
-            print(f"Building and evaluating tensor solution for scenario: '{self.name}'")
+            if log:
+                self.logger.info(f"Building and evaluating tensor solution for scenario: '{self.name}'")
             solutionTensor = SolutionTensor(x, self.staticTensor)
             EvaluateTensor(solutionTensor)
+            if log:
+                self.logger.info("Built and evaluated.")
             if mode == "summary":
                 from firm_ce.analysis.solution_summary import summarize_tensor_solution
 
@@ -430,7 +439,8 @@ class Scenario:
         elif self.config.backend == "scalar":
             from firm_ce.scalar.solution import Solution, evaluate
 
-            print(f"Building and evaluating scalar solution for scenario: '{self.name}'")
+            if log:
+                self.logger.info(f"Building and evaluating tensor solution for scenario: '{self.name}'")
             raw_solution = Solution(
                 x,
                 self.static,
@@ -440,6 +450,9 @@ class Scenario:
                 self.config.fixed_costs_threshold,
             )
             evaluate(raw_solution)
+            if log:
+                self.logger.info("Built and evaluated.")
+
             if mode == "summary":
                 from firm_ce.analysis.solution_summary import summarize_scalar_solution
 
@@ -461,6 +474,7 @@ class Scenario:
         retain: bool = True,
         output: str = "auto",
         chunk_size: int | None = None,
+        log: bool = True,
     ):
         if not self.data_status:
             raise RuntimeError("Load data first.")
@@ -480,7 +494,8 @@ class Scenario:
             if mode == "summary":
                 from firm_ce.analysis.solution_summary import summarize_tensor_solution
 
-                print(f"Building and summarizing tensor noptima for scenario: '{self.name}'")
+                if log:
+                    self.logger.info(f"Building and summarizing tensor noptima for scenario: '{self.name}'")
                 step = int(chunk_size) if chunk_size is not None else max(1, int(NUM_THREADS))
                 solutions = []
                 primary_tensor = None
@@ -497,6 +512,8 @@ class Scenario:
                         del sol_t
                     del chunk_dict
                     gc.collect()
+                if log:
+                    self.logger.info("Built and summarized")
                 if retain:
                     self.noptima = solutions
                     self.noptimaTensors = None
@@ -505,7 +522,8 @@ class Scenario:
                 return solutions, None
 
             if mode == "scalar":
-                print(f"Building and evaluating tensor->scalar noptima for scenario: '{self.name}'")
+                if log:
+                    self.logger.info(f"Building and evaluating tensor->scalar noptima for scenario: '{self.name}'")
                 step = int(chunk_size) if chunk_size is not None else max(1, int(NUM_THREADS))
                 solutions = []
                 for start in range(0, len(xs), step):
@@ -519,9 +537,12 @@ class Scenario:
                         del sol_t
                     del chunk_dict
                     gc.collect()
+                if log:
+                    self.logger.info("Built and evaluated")
                 solutionTensors = None
             else:
-                print(f"Building and evaluating tensor noptima for scenario: '{self.name}'")
+                if log:
+                    self.logger.info(f"Building and evaluating tensor noptima for scenario: '{self.name}'")
                 if len(xs) == 0:
                     solutionTensors = []
                 elif chunk_size is not None:
@@ -534,6 +555,8 @@ class Scenario:
                 else:
                     sol_dict = build_eval_and_return_solutions(xs, self.staticTensor)
                     solutionTensors = [sol_dict[npintp(j)] for j in range(len(xs))]
+                if log:
+                    self.logger.info("Built and evaluated.")
                 solutions = None
 
         elif self.config.backend == "scalar":
@@ -543,7 +566,8 @@ class Scenario:
             if mode == "summary":
                 from firm_ce.analysis.solution_summary import summarize_scalar_solution
 
-                print(f"Building and summarizing scalar noptima for scenario: '{self.name}'")
+                if log:
+                    self.logger.info(f"Building and summarizing scalar noptima for scenario: '{self.name}'")
                 step = int(chunk_size) if chunk_size is not None else max(1, int(NUM_THREADS))
                 solutions = []
                 primary_scalar = None
@@ -566,6 +590,8 @@ class Scenario:
                         del sol_s
                     del chunk_dict
                     gc.collect()
+                    if log:
+                        self.logger.info("Built and evaluated")
                 if retain:
                     self.noptima = solutions
                     self.noptimaTensors = None
@@ -573,7 +599,8 @@ class Scenario:
                     self.solutionTensor = None
                 return solutions, None
 
-            print(f"Building and evaluating scalar noptima for scenario: '{self.name}'")
+            if log:
+                self.logger.info(f"Building and evaluating scalar noptima for scenario: '{self.name}'")
             if len(xs) == 0:
                 solutions = []
             elif chunk_size is not None:
@@ -601,6 +628,8 @@ class Scenario:
                 )
                 solutions = [sol_dict[j] for j in range(len(xs))]
             solutionTensors = None
+            if log:
+                self.logger.info("Built and evaluated")
         else:
             raise ValueError(f"Unknown config.backend. Got: '{self.config.backend}'")
 
@@ -620,6 +649,7 @@ class Scenario:
         mhmga_indices=None,
         skip_duplicates: bool = False,
         chunk_size: int | None = None,
+        log: bool = True
     ):
         """
         Unified entry point for building and evaluating single-time or MHMGA decision vectors.
@@ -633,7 +663,7 @@ class Scenario:
 
         xs_arr = np.asarray(xs, dtype=npfloat)
         if self.config.type == "single_time":
-            return self.build_and_evaluate_solution(xs_arr, retain=retain, output=output)
+            return self.build_and_evaluate_solution(xs_arr, retain=retain, output=output, log=log)
 
         if self.config.type.startswith("mhmga"):
             if xs_arr.ndim == 1:
@@ -652,6 +682,7 @@ class Scenario:
                 retain=retain,
                 output=output,
                 chunk_size=chunk_size,
+                log=log,
             )
 
         raise ValueError(f"Unknown config.type. Got: '{self.config.type}'")

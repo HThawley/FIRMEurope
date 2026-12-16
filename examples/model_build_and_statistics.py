@@ -13,6 +13,11 @@ from firm_ce.analysis.statistics import Statistics
 from firm_ce.analysis.validate import Validation, ValidationTensor
 from firm_ce.analysis.cost_uncertainty import MCConfig, run_monte_carlo
 from firm_ce.viz.display import Display
+from firm_ce.viz.extrema_plots import (
+    plot_extrema_ranges,
+    plot_pareto_fronts,
+    plot_pareto_tradeoff,
+)
 from firm_ce.viz.presets import MetricSpec, is_rechargeable_storage
 from firm_ce.viz.space_explorer import SpaceExplorer
 from firm_ce.viz.behaviour_plots import Behaviour
@@ -56,31 +61,161 @@ def resolve_single_solution_x(scenario, run_mode: str, x_loc: str | None = None,
     raise FileNotFoundError(f"Could not locate any solved decision vector in '{sol_dir}'.")
 
 
-def resolve_mhmga_noptima_xs(scenario) -> np.ndarray:
-    """Resolves the near-optimal alternative vectors `xs` from mga_logs."""
+def _load_latest_mga_csv(
+    mga_dir: str,
+    final_names: tuple[str, ...],
+    history_names: tuple[str, ...] = (),
+) -> pd.DataFrame | None:
+    for fname in final_names:
+        fpath = os.path.join(mga_dir, fname)
+        if os.path.exists(fpath) and os.path.getsize(fpath) > 0:
+            df = pd.read_csv(fpath)
+            if len(df) > 0:
+                return df
+
+    for fname in history_names:
+        fpath = os.path.join(mga_dir, fname)
+        if os.path.exists(fpath) and os.path.getsize(fpath) > 0:
+            df = pd.read_csv(fpath)
+            if len(df) > 0:
+                if "iter" in df.columns:
+                    df = df[df["iter"] == df["iter"].max()]
+                return df
+
+    return None
+
+
+def _load_mhmga_niche_types(mga_dir: str) -> tuple[dict[str, str], bool]:
+    """
+    Returns `(niche_type_map, has_explicit_metadata)` mapping `niche_id` ->
+    `'optimal' | 'extreme' | 'diverse'`.
+
+    Prefers `mga-niche_metadata.csv` written by `mhmga.Logger.finalize()`, falling
+    back to inferring extrema niche IDs from `mga-extrema*.csv` if metadata is absent.
+    """
+    meta_path = os.path.join(mga_dir, "mga-niche_metadata.csv")
+    if os.path.exists(meta_path) and os.path.getsize(meta_path) > 0:
+        meta_df = pd.read_csv(meta_path)
+        if "niche_id" in meta_df.columns and "niche_type" in meta_df.columns and len(meta_df) > 0:
+            return (
+                {
+                    str(nid): str(ntype).strip().lower()
+                    for nid, ntype in zip(meta_df["niche_id"], meta_df["niche_type"])
+                },
+                True,
+            )
+
+    inferred: dict[str, str] = {"optimum": "optimal"}
+    found_extrema_info = False
+    for fname in ("mga-extrema.csv", "mga-extrema_history.csv", "mga-extrema_tracking.csv"):
+        fpath = os.path.join(mga_dir, fname)
+        if os.path.exists(fpath) and os.path.getsize(fpath) > 0:
+            ext_df = pd.read_csv(fpath, usecols=["niche_id"])
+            if len(ext_df) > 0:
+                found_extrema_info = True
+                for nid in ext_df["niche_id"].astype(str).unique():
+                    inferred[nid] = "extreme"
+                break
+
+    return inferred, found_extrema_info
+
+
+def resolve_mhmga_noptima_xs(
+    scenario,
+    *,
+    include_optimum: bool = True,
+    include_noptima: bool = True,
+    include_extrema: bool = False,
+    include_diversity: bool = True,
+) -> np.ndarray:
+    """
+    Resolves MHMGA decision vectors `xs` from `mga_logs` using composable selection flags:
+      - `include_optimum`:   base-case optimum (`niche_type == 'optimal'`)
+      - `include_noptima`:   Pareto knee points for extrema niches (`mga-noptima.csv`, `niche_type == 'extreme'`)
+      - `include_extrema`:   strict extrema points for extrema niches (`mga-extrema.csv`)
+      - `include_diversity`: diversity niche points (`mga-noptima.csv`, `niche_type == 'diverse'`)
+    """
+    if not any((include_optimum, include_noptima, include_extrema, include_diversity)):
+        raise ValueError(
+            "At least one of include_optimum, include_noptima, include_extrema, or include_diversity must be True."
+        )
+
     mga_dir = os.path.join(scenario.solution_dir, "mga_logs")
     ndim = len(scenario.lower_bounds)
 
-    for fname in ("mga_alternatives.csv", "mga-noptima.csv"):
-        fpath = os.path.join(mga_dir, fname)
-        if os.path.exists(fpath):
-            df = pd.read_csv(fpath)
-            if len(df) > 0:
-                xs = df.iloc[:, -ndim:].to_numpy(dtype=npfloat)
-                valid_mask = np.all(np.isfinite(xs), axis=1)
-                if np.any(valid_mask):
-                    return xs[valid_mask]
+    niche_types, has_type_info = _load_mhmga_niche_types(mga_dir)
 
-    evo_path = os.path.join(mga_dir, "mga-evolution.csv")
-    if os.path.exists(evo_path):
-        df = pd.read_csv(evo_path)
-        df = df[df["iter"] == df["iter"].max()]
-        xs = df.iloc[:, -ndim:].to_numpy(dtype=npfloat)
-        valid_mask = np.all(np.isfinite(xs), axis=1)
-        if np.any(valid_mask):
-            return xs[valid_mask]
+    nopt_df = None
+    if include_optimum or include_noptima or include_diversity:
+        nopt_df = _load_latest_mga_csv(
+            mga_dir,
+            final_names=("mga-noptima.csv", "mga-alternatives.csv", "mga_alternatives.csv"),
+            history_names=("mga-noptima_history.csv", "mga-evolution.csv"),
+        )
 
-    raise FileNotFoundError(f"Could not find valid MHMGA alternatives in '{mga_dir}'.")
+    ext_df = None
+    if include_extrema:
+        ext_df = _load_latest_mga_csv(
+            mga_dir,
+            final_names=("mga-extrema.csv",),
+            history_names=("mga-extrema_history.csv",),
+        )
+
+    def _extract_finite_xs(df: pd.DataFrame) -> np.ndarray:
+        if df is None or len(df) == 0:
+            return np.empty((0, ndim), dtype=npfloat)
+        arr = df.iloc[:, -ndim:].to_numpy(dtype=npfloat)
+        valid = np.all(np.isfinite(arr), axis=1)
+        return arr[valid]
+
+    opt_xs = np.empty((0, ndim), dtype=npfloat)
+    knee_xs = np.empty((0, ndim), dtype=npfloat)
+    ext_xs = np.empty((0, ndim), dtype=npfloat)
+    div_xs = np.empty((0, ndim), dtype=npfloat)
+
+    if nopt_df is not None and len(nopt_df) > 0:
+        if "niche_id" in nopt_df.columns:
+            nids = nopt_df["niche_id"].astype(str)
+            is_opt_mask = (nids == "optimum") | (nids.map(niche_types) == "optimal")
+            if has_type_info:
+                is_knee_mask = (nids.map(niche_types) == "extreme") & ~is_opt_mask
+                is_div_mask = ~is_opt_mask & ~is_knee_mask
+            else:
+                # Legacy logs with no niche metadata or extrema files: treat non-optimum rows as shared pool
+                is_knee_mask = ~is_opt_mask if include_noptima else pd.Series(False, index=nopt_df.index)
+                is_div_mask = ~is_opt_mask & ~is_knee_mask
+        else:
+            is_opt_mask = pd.Series(np.arange(len(nopt_df)) == 0, index=nopt_df.index)
+            is_knee_mask = ~is_opt_mask if include_noptima else pd.Series(False, index=nopt_df.index)
+            is_div_mask = ~is_opt_mask & ~is_knee_mask
+
+        if include_optimum:
+            opt_xs = _extract_finite_xs(nopt_df[is_opt_mask])
+        if include_noptima:
+            knee_xs = _extract_finite_xs(nopt_df[is_knee_mask])
+        if include_diversity:
+            div_xs = _extract_finite_xs(nopt_df[is_div_mask])
+
+    if include_extrema:
+        if ext_df is not None and len(ext_df) > 0:
+            ext_xs = _extract_finite_xs(ext_df)
+        elif not any(arr.shape[0] > 0 for arr in (opt_xs, knee_xs, div_xs)):
+            raise FileNotFoundError(
+                f"include_extrema=True requested, but neither 'mga-extrema.csv' nor "
+                f"'mga-extrema_history.csv' was found in '{mga_dir}'."
+            )
+
+    parts = [arr for arr in (opt_xs, knee_xs, ext_xs, div_xs) if arr.shape[0] > 0]
+    if not parts:
+        raise FileNotFoundError(f"Could not find valid MHMGA alternatives in '{mga_dir}'.")
+
+    xs = np.vstack(parts).astype(npfloat)
+    print(
+        f"Resolved MHMGA points ({scenario.name}): "
+        f"{len(opt_xs)} optimum, {len(knee_xs)} noptima (knees), "
+        f"{len(ext_xs)} extrema, {len(div_xs)} diversity -> {len(xs)} total"
+    )
+    return xs
 
 
 def get_x(
@@ -88,6 +223,11 @@ def get_x(
     run_mode: str,
     x_loc: str | None = None,
     x0_fallback: bool = True,
+    *,
+    include_optimum: bool = True,
+    include_noptima: bool = True,
+    include_extrema: bool = False,
+    include_diversity: bool = True,
 ):
     if not scenario.data_status:
         scenario.load_datafiles()
@@ -95,7 +235,13 @@ def get_x(
     if scenario.config.type == "single_time":
         xs = resolve_single_solution_x(scenario, run_mode, x_loc=x_loc, x0_fallback=x0_fallback)
     elif scenario.config.type.startswith("mhmga"):
-        xs = resolve_mhmga_noptima_xs(scenario)
+        xs = resolve_mhmga_noptima_xs(
+            scenario,
+            include_optimum=include_optimum,
+            include_noptima=include_noptima,
+            include_extrema=include_extrema,
+            include_diversity=include_diversity,
+        )
 
     return xs
 
@@ -109,12 +255,26 @@ def load_scenario(
     skip_duplicates: bool = False,
     output: str = "auto",
     xs: np.ndarray | None = None,
+    *,
+    include_optimum: bool = True,
+    include_noptima: bool = True,
+    include_extrema: bool = False,
+    include_diversity: bool = True,
 ):
     if not scenario.data_status:
         scenario.load_datafiles()
 
     if xs is None:
-        xs = get_x(scenario, run_mode, x_loc, x0_fallback)
+        xs = get_x(
+            scenario,
+            run_mode,
+            x_loc,
+            x0_fallback,
+            include_optimum=include_optimum,
+            include_noptima=include_noptima,
+            include_extrema=include_extrema,
+            include_diversity=include_diversity,
+        )
 
     scenario.build_and_evaluate_solutions(
         xs,
@@ -156,9 +316,40 @@ def validate_scenario(scenario, write: bool = True) -> None:
         scenario.validation.dump_logs()
 
 
-def run_statistics(scenario, write: bool = True) -> None:
-    scenario.statistics = Statistics(scenario)
-    print(f"Generating statistics for scenario {scenario.name}")
+def run_statistics(scenario, write: bool = True, idx: int = 0) -> None:
+    if idx < 0:
+        raise ValueError(f"idx must be >= 0, got {idx}.")
+
+    if idx == 0:
+        destination_folder_name = "statistics"
+        scenario.statistics = Statistics(scenario, destination_folder_name=destination_folder_name)
+    else:
+        nopt = getattr(scenario, "noptima", None) or getattr(scenario, "noptimaTensors", None)
+        if not nopt:
+            raise ValueError(
+                f"Cannot run statistics for alternative idx={idx}: scenario '{scenario.name}' has no noptima."
+            )
+        if idx >= len(nopt):
+            raise IndexError(
+                f"Alternative idx={idx} out of range for scenario '{scenario.name}' ({len(nopt)} noptima)."
+            )
+        selected = nopt[idx]
+        destination_folder_name = f"statistics_alt_{idx}"
+        if type(selected).__name__ == "SolutionTensor" or hasattr(selected, "operations"):
+            scenario.statistics = Statistics(
+                scenario,
+                solutionTensor=selected,
+                destination_folder_name=destination_folder_name,
+            )
+        else:
+            scenario.statistics = Statistics(
+                scenario,
+                solution=selected,
+                destination_folder_name=destination_folder_name,
+            )
+
+    alt_tag = f" (alt {idx})" if idx > 0 else ""
+    print(f"Generating statistics for scenario {scenario.name}{alt_tag} -> {scenario.statistics.statistics_dir}")
     # scenario.statistics.generate_result_files(write=write, delete=True)
 
     scenario.statistics.generate_result_files(
@@ -281,6 +472,43 @@ def plot_solutions(
             ),
         ]
         scenario.display.plot_summary(custom_storage_spec, solutions=[0], chart_type="pie")
+
+
+def plot_extrema(
+    scenario,
+    show_cost: bool = True,
+    cost_mode: str = "pct",
+    **kwargs,
+) -> None:
+    if not scenario.config.type.startswith("mhmga"):
+        return
+    mga_dir = os.path.join(scenario.solution_dir, "mga_logs")
+    if not any(
+        os.path.exists(os.path.join(mga_dir, fn))
+        for fn in ("mga-extrema.csv", "mga-extrema_history.csv")
+    ):
+        return
+    plot_extrema_ranges(scenario, show_cost=show_cost, cost_mode=cost_mode, **kwargs)
+
+
+def plot_pareto(
+    scenario,
+    *,
+    tradeoff_dims: tuple[int | str, ...] = ("nuke_all", "solar"),
+    cost_mode: str = "pct",
+    x_mode: str = "native",
+) -> None:
+    if not scenario.config.type.startswith("mhmga"):
+        return
+    pf_path = os.path.join(scenario.solution_dir, "mga_logs", "mga-pareto_fronts.csv")
+    if not os.path.exists(pf_path) or os.path.getsize(pf_path) == 0:
+        return
+    plot_pareto_fronts(scenario, cost_mode=cost_mode, x_mode=x_mode)
+    for dim in tradeoff_dims:
+        try:
+            plot_pareto_tradeoff(scenario, dim, cost_mode=cost_mode, x_mode=x_mode)
+        except ValueError:
+            continue
 
 
 def plot_heatmaps(
@@ -488,7 +716,7 @@ def plot_behaviours(scenario, idx: int = 0):
         output_mode="cf_pct",  # Set to "power" to plot GW instead of % of nameplate
     )
 
-    # 11. Seasonal diurnal comparison (Winter vs Summer) of Gas 
+    # 11. Seasonal diurnal comparison (Winter vs Summer) of Gas
     behav.plot_capacity_factors(
         technologies="ocgt",
         periods=["winter", "summer"],
@@ -516,7 +744,13 @@ def plot_behaviours(scenario, idx: int = 0):
 
 
 if __name__ == "__main__":
-    RUN_MODE = r"results/firmeur_35_7pc_20261203_162258"
+    RUN_MODE = r"results\firmeur_1y_7pc_e_20261215_193416"
+
+    # Composable MHMGA point-selection flags (arbitrary combinations supported)
+    INCLUDE_OPTIMUM = True
+    INCLUDE_NOPTIMA = True     # Pareto knee points for extrema niches (mga-noptima.csv)
+    INCLUDE_EXTREMA = True     # Strict extrema points for extrema niches (mga-extrema.csv)
+    INCLUDE_DIVERSITY = True   # Diversity niche points (mga-noptima.csv)
 
     start_time = time.time()
     model = Model(model_location=RUN_MODE)
@@ -529,7 +763,14 @@ if __name__ == "__main__":
             continue
 
         scenario.load_datafiles()
-        xs = get_x(scenario, RUN_MODE)
+        xs = get_x(
+            scenario,
+            RUN_MODE,
+            include_optimum=INCLUDE_OPTIMUM,
+            include_noptima=INCLUDE_NOPTIMA,
+            include_extrema=INCLUDE_EXTREMA,
+            include_diversity=INCLUDE_DIVERSITY,
+        )
 
         indices = None
         if scenario.config.type.startswith("mhmga"):
@@ -537,11 +778,13 @@ if __name__ == "__main__":
             indices = list(range(len(xs)))
             # indices = [0]
 
-        scenario.build_and_evaluate_solutions(xs, mhmga_indices=indices, skip_duplicates=True)
+        # scenario.build_and_evaluate_solutions(xs, mhmga_indices=indices, skip_duplicates=True)
         # run_statistics(scenario, write=True)
 
-        run_cost_monte_carlo(scenario, n_samples=10_000, rel_halfwidth=0.2)
-        plot_solutions(scenario, mga_rel=1.11)
-        plot_heatmaps(scenario, mga_rel=1.1)
-        plot_behaviours(scenario)
+        # run_cost_monte_carlo(scenario, n_samples=10_000, rel_halfwidth=0.2)
+        # plot_solutions(scenario, mga_rel=1.11)
+        plot_extrema(scenario, show_cost=False, cost_mode="pct")
+        plot_pareto(scenario, tradeoff_dims=("nuke_all", "solar"), cost_mode="pct")
+        # plot_heatmaps(scenario, mga_rel=1.1)
+        # plot_behaviours(scenario)
         plt.show()

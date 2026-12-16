@@ -1281,7 +1281,7 @@ class Display:
     def _read_and_evaluate_noptima(self, filepath: str = None):
         if filepath is None:
             mhmga_dir = os.path.join(self.scenario.solution_dir, "mga_logs")
-            filepath = os.path.join(mhmga_dir, "mga_alternatives.csv")
+            filepath = os.path.join(mhmga_dir, "mga-alternatives.csv")
         noptima_df = pd.read_csv(filepath)
         noptima_xs = noptima_df.iloc[:, 3:].to_numpy(dtype=npfloat)
         sols, sol_tensors = self.scenario.build_and_evaluate_noptima(noptima_xs, retain=False, output="auto")

@@ -3,6 +3,7 @@ from typing import Any, Callable, Optional, Tuple
 import numpy as np
 
 from firm_ce.common.typing import npfloat, npintp
+from firm_ce.optimisation.directions import resolve_firm_extrema_directions
 from firm_ce.scalar.wrappers import (
     evaluate_vectorised_xs as default_st_obj,
     mga_scalar_wrapper_scaled,
@@ -33,6 +34,7 @@ class ObjectiveBundle:
     space_scaler: Optional[np.ndarray] = None
     scaled_ndim: Optional[int] = None
     details: Optional[np.ndarray] = None
+    extrema_directions: Optional[np.ndarray] = None
 
 
 def _get_default_args(scenario, config) -> Tuple:
@@ -45,20 +47,7 @@ def _get_default_args(scenario, config) -> Tuple:
     )
 
 
-def _get_extrema_count(config, scaled_ndim: int) -> int:
-    mode = getattr(config, "mga_extrema_dims", "none").lower()
-    if mode == "all":
-        return 2 * scaled_ndim
-    elif mode in ("all-min", "all-max"):
-        return scaled_ndim
-    elif mode == "none":
-        return 0
-    else:
-        raise NotImplementedError("Custom extrema targets parsing not implemented yet.")
-
-
-def _allocate_details_array(scenario, config, scaled_ndim: int) -> np.ndarray:
-    extrema_count = _get_extrema_count(config, scaled_ndim)
+def _allocate_details_array(scenario, config, extrema_count: int) -> np.ndarray:
     total_niches = 1 + extrema_count + config.mga_start_div_niches + sum(config.mga_new_div_niches)
     return np.empty(
         (
@@ -113,7 +102,8 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
         if space_basis == "capacity":
             space_scaler = scenario.build_capacity_space_scaler()
             scaled_ndim = space_scaler.shape[1] if space_scaler.ndim == 2 else len(scenario.lower_bounds_abs)
-            details_buf = _allocate_details_array(scenario, config, scaled_ndim) if save_details else None
+            extrema_directions = resolve_firm_extrema_directions(scenario, config, int(scaled_ndim))
+            details_buf = _allocate_details_array(scenario, config, extrema_directions.shape[0]) if save_details else None
 
             if backend == "scalar":
                 if save_details:
@@ -124,6 +114,7 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
                         space_scaler=space_scaler,
                         scaled_ndim=scaled_ndim,
                         details=details_buf,
+                        extrema_directions=extrema_directions,
                     )
                 return ObjectiveBundle(
                     func=default_mga_obj,
@@ -131,6 +122,7 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
                     return_scaled=False,
                     space_scaler=space_scaler,
                     scaled_ndim=scaled_ndim,
+                    extrema_directions=extrema_directions,
                 )
 
             elif backend == "tensor":
@@ -143,6 +135,7 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
                         space_scaler=space_scaler,
                         scaled_ndim=scaled_ndim,
                         details=details_buf,
+                        extrema_directions=extrema_directions,
                     )
                 return ObjectiveBundle(
                     func=mga_tensor_wrapper,
@@ -150,6 +143,7 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
                     return_scaled=False,
                     space_scaler=space_scaler,
                     scaled_ndim=scaled_ndim,
+                    extrema_directions=extrema_directions,
                 )
 
         elif space_basis == "energy":
@@ -158,7 +152,8 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
             if backend == "tensor":
                 pool = create_solution_pool(scenario.x0, scenario.staticTensor)
                 norm_code, agg_code, scaled_ndim = _resolve_energy_space_dims(scenario, config, N_MGA_ENERGY_COMPONENTS)
-                details_buf = _allocate_details_array(scenario, config, scaled_ndim) if save_details else None
+                extrema_directions = resolve_firm_extrema_directions(scenario, config, int(scaled_ndim))
+                details_buf = _allocate_details_array(scenario, config, extrema_directions.shape[0]) if save_details else None
                 det_arg = details_buf if save_details else np.empty((1, 1, 1), dtype=npfloat)
 
                 fargs = (
@@ -178,6 +173,7 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
                     space_scaler=None,
                     scaled_ndim=scaled_ndim,
                     details=details_buf,
+                    extrema_directions=extrema_directions,
                 )
 
             elif backend == "scalar":
@@ -186,7 +182,8 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
                 n_energy_types = n_gen_types + n_sto_types + 1
 
                 norm_code, agg_code, scaled_ndim = _resolve_energy_space_dims(scenario, config, n_energy_types)
-                details_buf = _allocate_details_array(scenario, config, scaled_ndim) if save_details else None
+                extrema_directions = resolve_firm_extrema_directions(scenario, config, int(scaled_ndim))
+                details_buf = _allocate_details_array(scenario, config, extrema_directions.shape[0]) if save_details else None
                 det_arg = details_buf if save_details else np.empty((1, 1, 1), dtype=npfloat)
 
                 fargs = (
@@ -207,6 +204,7 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
                     space_scaler=None,
                     scaled_ndim=scaled_ndim,
                     details=details_buf,
+                    extrema_directions=extrema_directions,
                 )
 
         raise ValueError(f"Unsupported backend='{backend}' or mga_space_basis='{space_basis}'.")

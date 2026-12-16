@@ -394,3 +394,24 @@ class SpaceExplorer:
                 fig.savefig(save_path, dpi=self.style.dpi, bbox_inches="tight")
 
             return fig, ax
+
+    def plot_extrema_ranges(self, **kwargs):
+        """Convenience wrapper delegating to `firm_ce.viz.extrema_plots.plot_extrema_ranges`."""
+        from firm_ce.viz.extrema_plots import plot_extrema_ranges
+
+        kwargs.setdefault("style", self.style)
+        return plot_extrema_ranges(self.scenario, **kwargs)
+
+    def plot_pareto_fronts(self, **kwargs):
+        """Convenience wrapper delegating to `firm_ce.viz.extrema_plots.plot_pareto_fronts`."""
+        from firm_ce.viz.extrema_plots import plot_pareto_fronts
+
+        kwargs.setdefault("style", self.style)
+        return plot_pareto_fronts(self.scenario, **kwargs)
+
+    def plot_pareto_tradeoff(self, dim, **kwargs):
+        """Convenience wrapper delegating to `firm_ce.viz.extrema_plots.plot_pareto_tradeoff`."""
+        from firm_ce.viz.extrema_plots import plot_pareto_tradeoff
+
+        kwargs.setdefault("style", self.style)
+        return plot_pareto_tradeoff(self.scenario, dim, **kwargs)

@@ -72,6 +72,7 @@ class Statistics:
             scen_sol = getattr(scenario, "solution", None)
             if (
                 scen_sol is not None
+                and not getattr(scen_sol, "is_summary", False)
                 and getattr(scen_sol, "evaluated", False)
                 and np.array_equal(scen_sol.x, self.solutionTensor.x)
             ):
@@ -282,6 +283,8 @@ class Statistics:
                     for var_name, metric, condition in trace_specs:
                         if condition is None or condition(asset):
                             trace = self.accessor.get_trace(metric, asset)
+                            if len(trace) != n_steps:
+                                continue
                             table = pa.Table.from_arrays(
                                 base_cols
                                 + [
@@ -1314,7 +1317,7 @@ class Statistics:
             df = df.with_columns(pl.col("Node").cast(pl.String).fill_null("System")).sort("Node")
             col_names = "Node"
         elif aggregation == "unit_types":
-            df = df.sort("Unit Type")
+            df = df.with_columns(pl.col("Unit Type").cast(pl.String).fill_null("None")).sort("Unit Type")
             col_names = "Unit Type"
         else:
             col_names = index_cols[0] if index_cols else None

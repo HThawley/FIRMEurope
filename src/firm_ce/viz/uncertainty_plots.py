@@ -109,7 +109,8 @@ def plot_rank_probability(rank_counts, n_samples, base, labels, opt_idx, beats_o
                 )
 
     ax.set_xticks(range(K1))
-    ax.set_xticklabels([_ordinal(r + 1) for r in range(K1 - 1)] + [f"{K1}th+"])
+    last_label = f"{K1}th+" if K1 < S else _ordinal(K1)
+    ax.set_xticklabels([_ordinal(r + 1) for r in range(K1 - 1)] + [last_label])
     ax.set_yticks(range(len(rows)))
     ax.set_yticklabels([labels[s] for s in rows])
     ax.xaxis.tick_top()
@@ -173,5 +174,105 @@ def plot_pairwise_win_rates(L, base, labels, cfg, path):
     )
 
     fig.colorbar(im, ax=ax, label="Row Win Probability", fraction=0.046, pad=0.04)
+    fig.savefig(path, dpi=200, bbox_inches="tight")
+    return fig
+
+
+def _find_crossing(h: np.ndarray, y: np.ndarray, level: float = 0.5) -> float | None:
+    """Linearly interpolate the first h where y drops below `level`."""
+    for i in range(len(h) - 1):
+        if y[i] >= level >= y[i + 1] and y[i] != y[i + 1]:
+            t = (y[i] - level) / (y[i] - y[i + 1])
+            return float(h[i] + t * (h[i + 1] - h[i]))
+    return None
+
+
+def plot_uncertainty_sweep(sweep_df, cfg, path):
+    """Fig 4: 2-panel digest of optimum dominance and rank-order stability vs. halfwidth h."""
+    h_pct = sweep_df["rel_halfwidth"].to_numpy(float) * 100.0
+    p_opt1 = sweep_df["p_opt_rank1"].to_numpy(float) * 100.0
+    max_beats = sweep_df["max_p_beats_opt"].to_numpy(float) * 100.0
+    rho_all = sweep_df["mean_spearman_all"].to_numpy(float)
+    rho_nopt = sweep_df["mean_spearman_nopt"].to_numpy(float)
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.4), sharex=True)
+    headline_pct = cfg.rel_halfwidth * 100.0
+
+    # ---- Panel A: Optimum dominance ----
+    ax1.plot(h_pct, p_opt1, color="crimson", lw=2.2, marker="o", ms=5, label=f"P(optimum is 1st) [{cfg.perturb_mode}]")
+    ax1.plot(
+        h_pct,
+        max_beats,
+        color="steelblue",
+        lw=1.8,
+        ls="--",
+        marker="s",
+        ms=4.5,
+        label="Max pairwise P(challenger beats opt)",
+    )
+    if "p_opt_rank1_group" in sweep_df.columns:
+        p_opt1_grp = sweep_df["p_opt_rank1_group"].to_numpy(float) * 100.0
+        ax1.plot(
+            h_pct,
+            p_opt1_grp,
+            color="0.45",
+            lw=1.4,
+            ls=":",
+            marker="^",
+            ms=4,
+            label="P(optimum is 1st) [group ref]",
+        )
+
+    ax1.axhline(50.0, color="0.6", ls="--", lw=0.9, zorder=1)
+    ax1.axvline(headline_pct, color="0.75", ls="-.", lw=0.9, zorder=1)
+
+    h50 = _find_crossing(h_pct, p_opt1, level=50.0)
+    if h50 is not None:
+        ax1.scatter([h50], [50.0], color="crimson", s=45, zorder=6)
+        ax1.annotate(
+            f"$h_{{50}} \\approx \\pm{h50:.0f}\\%$",
+            xy=(h50, 50.0),
+            xytext=(6, 8),
+            textcoords="offset points",
+            fontsize=8.5,
+            color="crimson",
+        )
+
+    ax1.set_ylim(-3, 105)
+    ax1.set_xlabel("Uniform cost uncertainty halfwidth (±%)")
+    ax1.set_ylabel("Probability (%)")
+    ax1.set_title("A. Optimum dominance vs. cost uncertainty")
+    ax1.grid(True, alpha=0.25)
+    ax1.legend(loc="best", frameon=False, fontsize=8.5)
+
+    # ---- Panel B: Rank-order stability ----
+    ax2.plot(h_pct, rho_all, color="0.15", lw=2.0, marker="o", ms=5, label="All alternatives")
+    if not np.all(np.isnan(rho_nopt)):
+        ax2.plot(
+            h_pct,
+            rho_nopt,
+            color="darkorange",
+            lw=2.0,
+            ls="--",
+            marker="s",
+            ms=4.5,
+            label="Near-optima only (excl. optimum)",
+        )
+    ax2.axvline(headline_pct, color="0.75", ls="-.", lw=0.9, zorder=1)
+
+    y_min = min(0.0, float(np.nanmin(np.concatenate([rho_all, rho_nopt]))) - 0.05)
+    ax2.set_ylim(y_min, 1.05)
+    ax2.set_xlabel("Uniform cost uncertainty halfwidth (±%)")
+    ax2.set_ylabel("Mean Spearman rank correlation ($\\rho$)")
+    ax2.set_title("B. Rank-order stability vs. baseline")
+    ax2.grid(True, alpha=0.25)
+    ax2.legend(loc="best", frameon=False, fontsize=8.5)
+
+    fig.suptitle(
+        f"Cost-uncertainty sweep ({cfg.n_samples:,} draws per h, {cfg.perturb_mode}-level; headline ±{headline_pct:.0f}%)",
+        y=1.02,
+        fontsize=11,
+    )
+    fig.tight_layout()
     fig.savefig(path, dpi=200, bbox_inches="tight")
     return fig

@@ -147,13 +147,8 @@ class MhmgaSolver(MhmgaSolverBase):
             npy_path = os.path.join(pop_dir, "latest_population.npy")
             csv_path = os.path.join(pop_dir, "latest_population.csv")
 
-            scaled_ndim = self.obj_bundle.scaled_ndim
-            extrema_count = 0
-            mode = self.config.mga_extrema_dims.lower()
-            if mode == "all":
-                extrema_count = 2 * scaled_ndim
-            elif mode in ("all-min", "all-max"):
-                extrema_count = scaled_ndim
+            extrema_dirs = self.obj_bundle.extrema_directions
+            extrema_count = int(extrema_dirs.shape[0]) if extrema_dirs is not None else 0
 
             num_niches = 1 + extrema_count + self.config.mga_start_div_niches + self.config.mga_new_div_niches[0]
             pop_size = self.config.mga_pop_size[0]
@@ -231,7 +226,7 @@ class MhmgaSolver(MhmgaSolverBase):
         return algorithm
 
     def save_results(self, results: Dict) -> None:
-        filepath = os.path.join(self.mga_log_dir, "mga_alternatives.csv")
+        filepath = os.path.join(self.mga_log_dir, "mga-alternatives.csv")
 
         optima = results["optima"]
         fitness = results["fitness"]
@@ -281,9 +276,18 @@ class MhmgaSolver(MhmgaSolverBase):
         algorithm = self.instantiate_algorithm(path_name, True)
 
         extrema_kwargs = {}
-        if self.config.mga_extrema_dims.lower() != "none":
+        extrema_dirs = self.obj_bundle.extrema_directions
+        if extrema_dirs is not None and extrema_dirs.shape[0] > 0:
+            extrema_kwargs["extrema_directions"] = extrema_dirs
+        elif (
+            isinstance(self.config.mga_extrema_dims, str)
+            and self.config.mga_extrema_dims.lower() != "none"
+        ):
             extrema_kwargs["extrema_dims"] = self.config.mga_extrema_dims
-            if self.config.mga_extrema_is_min.lower() not in ("auto", "none"):
+            if (
+                isinstance(self.config.mga_extrema_is_min, str)
+                and self.config.mga_extrema_is_min.lower() not in ("auto", "none")
+            ):
                 extrema_kwargs["extrema_is_min"] = self.config.mga_extrema_is_min
 
         if self.config.restart_optimisation and algorithm.starting_points.ndim == 3:

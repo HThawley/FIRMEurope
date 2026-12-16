@@ -619,3 +619,406 @@ def test_solution_summary_scalar_parity_and_lazy_materialization(tmp_path):
     assert val.solution is full_sol
     st = stats_mod.Statistics(scenario, solution=summary)
     assert st.solution is full_sol
+
+
+def test_run_statistics_handles_unlimited_fuels_and_noptima_idx(tmp_path):
+    from examples.model_build_and_statistics import run_statistics
+
+    T = 4
+    static = SimpleNamespace(resolution=npfloat(1.0), intervals_count=T, year_count=1, mean_annual_demand_mwh=100.0)
+    n0 = SimpleNamespace(
+        id=0,
+        order=0,
+        name="N0",
+        object_class="node",
+        data_status=True,
+        data=np.array([10.0, 12.0, 8.0, 10.0], dtype=npfloat),
+        deficits=np.zeros(T, dtype=npfloat),
+        curtail=np.zeros(T, dtype=npfloat),
+        imports_exports=np.zeros(T, dtype=npfloat),
+    )
+    ml0 = SimpleNamespace(
+        id=10,
+        order=0,
+        name="ML0",
+        object_class="line",
+        major=False,
+        unit_type="minor",
+        efficiency=npfloat(1.0),
+        capacity=npfloat(25.0),
+        new_build=npfloat(5.0),
+        initial_capacity=npfloat(20.0),
+        min_build=npfloat(0.0),
+        max_build=npfloat(50.0),
+        node_start=n0,
+        node_end=n0,
+        flows=np.empty(0, dtype=npfloat),
+        lt_costs=SimpleNamespace(annualised_build_p=0.0, annualised_build_e=0.0, fom=0.0, vom=0.0, fuel=0.0),
+    )
+    l0 = SimpleNamespace(
+        id=20,
+        order=0,
+        name="L01",
+        object_class="line",
+        major=True,
+        unit_type="ac_ohl_transmission",
+        efficiency=npfloat(0.9),
+        capacity=npfloat(10.0),
+        new_build=npfloat(4.0),
+        initial_capacity=npfloat(6.0),
+        min_build=npfloat(0.0),
+        max_build=npfloat(20.0),
+        node_start=n0,
+        node_end=n0,
+        flows=np.array([3.0, -2.0, 1.0, 0.0], dtype=npfloat),
+        lt_costs=SimpleNamespace(annualised_build_p=50.0, annualised_build_e=0.0, fom=5.0, vom=1.5, fuel=0.0),
+    )
+    # Unlimited fuel with empty remaining_energy (as produced by map_tensor_to_scalar)
+    f0 = SimpleNamespace(id=0, order=0, name="gas", object_class="fuel", remaining_energy=np.empty(0, dtype=npfloat))
+    g0 = SimpleNamespace(
+        id=100,
+        order=0,
+        name="solar_N0",
+        object_class="generator",
+        unit_type="pv_fixed",
+        is_flexible=False,
+        is_baseload=False,
+        capacity=npfloat(20.0),
+        new_build=npfloat(15.0),
+        initial_capacity=npfloat(5.0),
+        min_build=npfloat(0.0),
+        max_build=npfloat(50.0),
+        data_status=True,
+        data=np.array([0.6, 0.2, 0.5, 0.1], dtype=npfloat),
+        node=n0,
+        line=ml0,
+        fuel=f0,
+        lt_costs=SimpleNamespace(annualised_build_p=120.0, annualised_build_e=0.0, fom=12.0, vom=0.5, fuel=0.0),
+    )
+    s0 = SimpleNamespace(
+        id=200,
+        order=0,
+        name="hydro_N0",
+        object_class="storage",
+        unit_type="hydro",
+        inflows=True,
+        data_status=True,
+        data=np.array([4.0, 1.0, 3.0, 1.0], dtype=npfloat),
+        initial_soc=npfloat(0.5),
+        charge_efficiency=npfloat(0.9),
+        discharge_efficiency=npfloat(0.8),
+        power_capacity=npfloat(8.0),
+        energy_capacity=npfloat(20.0),
+        new_build_p=npfloat(2.0),
+        new_build_e=npfloat(4.0),
+        initial_power_capacity=npfloat(6.0),
+        initial_energy_capacity=npfloat(16.0),
+        min_build_p=npfloat(0.0),
+        max_build_p=npfloat(10.0),
+        min_build_e=npfloat(0.0),
+        max_build_e=npfloat(20.0),
+        duration=npfloat(0.0),
+        dispatch_power=np.array([1.0, 2.0, -2.0, 1.0], dtype=npfloat),
+        stored_energy=np.array([11.0, 9.5, 13.0, 12.75], dtype=npfloat),
+        node=n0,
+        line=ml0,
+        lt_costs=SimpleNamespace(annualised_build_p=60.0, annualised_build_e=40.0, fom=6.0, vom=1.0, fuel=0.0),
+    )
+    fleet = SimpleNamespace(generators={0: g0}, storages={0: s0}, fuels={0: f0})
+    network = SimpleNamespace(nodes={0: n0}, major_lines={0: l0}, minor_lines={0: ml0})
+
+    sol0 = SimpleNamespace(
+        x=np.array([15.0, 2.0, 4.0], dtype=npfloat),
+        evaluated=True,
+        lcoe=65.5,
+        penalties=0.0,
+        annual_cost=6550.0,
+        static=static,
+        fleet=fleet,
+        network=network,
+    )
+    sol1 = SimpleNamespace(
+        x=np.array([18.0, 2.0, 4.0], dtype=npfloat),
+        evaluated=True,
+        lcoe=67.0,
+        penalties=0.0,
+        annual_cost=6700.0,
+        static=static,
+        fleet=fleet,
+        network=network,
+    )
+
+    scen = SimpleNamespace(
+        name="demo",
+        results_dir=str(tmp_path),
+        config=SimpleNamespace(balancing_type="full", parameterisation="absolute"),
+        abs_rel_scaler=np.ones(3, dtype=npfloat),
+        static=static,
+        fleet=fleet,
+        network=network,
+        solution=sol0,
+        solutionTensor=None,
+        noptima=[sol0, sol1],
+        noptimaTensors=None,
+    )
+
+    # Optimum (idx=0) writes to `statistics` (no suffix)
+    run_statistics(scen, write=True)
+    opt_dir = tmp_path / "demo_full" / "statistics"
+    assert opt_dir.is_dir()
+    assert (opt_dir / "energy_balance_SYSTEM.csv").is_file()
+    assert (opt_dir / "summary_UNIT_TYPES.csv").is_file()
+
+    # Alternative (idx=1) writes to `statistics_alt_1`
+    run_statistics(scen, write=True, idx=1)
+    alt_dir = tmp_path / "demo_full" / "statistics_alt_1"
+    assert alt_dir.is_dir()
+    assert (alt_dir / "energy_balance_SYSTEM.csv").is_file()
+    assert scen.statistics.solution is sol1
+
+    with pytest.raises(IndexError):
+        run_statistics(scen, write=False, idx=5)
+
+
+def test_resolve_mhmga_noptima_xs_flag_combinations(tmp_path):
+    from examples.model_build_and_statistics import resolve_mhmga_noptima_xs
+
+    mga_dir = tmp_path / "mga_logs"
+    mga_dir.mkdir()
+
+    # Write new mhmga logger outputs: niche_metadata, noptima (knees + diversity), extrema
+    (mga_dir / "mga-niche_metadata.csv").write_text(
+        "niche_id,niche_type,dim_k,is_min\n"
+        "optimum,optimal,,\n"
+        "nopt1,extreme,0,1\n"
+        "nopt2,extreme,0,0\n"
+        "nopt3,diverse,,\n"
+    )
+    (mga_dir / "mga-noptima.csv").write_text(
+        "niche_id,objective,penalties,noptimal,fitness,x_0,x_1\n"
+        "optimum,100.0,0.0,1,0.0,1.0,1.0\n"
+        "nopt1,103.0,0.0,1,0.5,2.0,2.0\n"
+        "nopt2,104.0,0.0,1,0.6,3.0,3.0\n"
+        "nopt3,105.0,0.0,1,0.7,4.0,4.0\n"
+    )
+    (mga_dir / "mga-extrema.csv").write_text(
+        "niche_id,dim_k,is_min,extremum,objective,penalties,noptimal,x_0,x_1\n"
+        "nopt1,0,1,0.1,108.0,0.0,1,10.0,10.0\n"
+        "nopt2,0,0,0.9,109.0,0.0,1,20.0,20.0\n"
+    )
+
+    scen = SimpleNamespace(name="demo", solution_dir=str(tmp_path), lower_bounds=np.zeros(2, dtype=npfloat))
+
+    # 1. Default: optimum + noptima (knees) + diversity
+    xs = resolve_mhmga_noptima_xs(scen)
+    assert np.allclose(xs[:, 0], [1.0, 2.0, 3.0, 4.0])
+
+    # 2. Optimum + strict extrema only
+    xs = resolve_mhmga_noptima_xs(
+        scen, include_optimum=True, include_noptima=False, include_extrema=True, include_diversity=False
+    )
+    assert np.allclose(xs[:, 0], [1.0, 10.0, 20.0])
+
+    # 3. Pareto knees only (no optimum, no diversity)
+    xs = resolve_mhmga_noptima_xs(
+        scen, include_optimum=False, include_noptima=True, include_extrema=False, include_diversity=False
+    )
+    assert np.allclose(xs[:, 0], [2.0, 3.0])
+
+    # 4. Extrema + diversity (no optimum, no knees)
+    xs = resolve_mhmga_noptima_xs(
+        scen, include_optimum=False, include_noptima=False, include_extrema=True, include_diversity=True
+    )
+    assert np.allclose(xs[:, 0], [10.0, 20.0, 4.0])
+
+    # 5. All four combined: optimum + knees + extrema + diversity
+    xs = resolve_mhmga_noptima_xs(
+        scen, include_optimum=True, include_noptima=True, include_extrema=True, include_diversity=True
+    )
+    assert np.allclose(xs[:, 0], [1.0, 2.0, 3.0, 10.0, 20.0, 4.0])
+
+    # 6. All False raises ValueError
+    with pytest.raises(ValueError, match="At least one"):
+        resolve_mhmga_noptima_xs(
+            scen, include_optimum=False, include_noptima=False, include_extrema=False, include_diversity=False
+        )
+
+    # 7. Interrupted run fallback (history CSVs without niche_metadata.csv)
+    hist_dir = tmp_path / "interrupted" / "mga_logs"
+    hist_dir.mkdir(parents=True)
+    (hist_dir / "mga-noptima_history.csv").write_text(
+        "iter,niche_id,objective,penalties,noptimal,fitness,x_0,x_1\n"
+        "0,optimum,120.0,0.0,1,0.0,0.0,0.0\n"
+        "1,optimum,100.0,0.0,1,0.0,1.0,1.0\n"
+        "1,nopt1,103.0,0.0,1,0.5,2.0,2.0\n"
+        "1,nopt2,105.0,0.0,1,0.7,4.0,4.0\n"
+    )
+    (hist_dir / "mga-extrema_history.csv").write_text(
+        "iter,niche_id,dim_k,is_min,extremum,objective,penalties,noptimal,x_0,x_1\n"
+        "0,nopt1,0,1,0.2,115.0,0.0,1,9.0,9.0\n"
+        "1,nopt1,0,1,0.1,108.0,0.0,1,10.0,10.0\n"
+    )
+    scen_int = SimpleNamespace(
+        name="int", solution_dir=str(tmp_path / "interrupted"), lower_bounds=np.zeros(2, dtype=npfloat)
+    )
+    xs_int = resolve_mhmga_noptima_xs(
+        scen_int, include_optimum=True, include_noptima=False, include_extrema=True, include_diversity=True
+    )
+    assert np.allclose(xs_int[:, 0], [1.0, 10.0, 4.0])
+
+
+def test_plot_extrema_ranges_and_summary(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from firm_ce.viz.extrema_plots import extract_extrema_summary, plot_extrema_ranges
+
+    mga_dir = tmp_path / "mga_logs"
+    mga_dir.mkdir()
+
+    # 3 decision variables: x0 = pv_fixed, x1 = onsw, x2 = ocgt
+    n0 = SimpleNamespace(order=0, name="N0", mean_demand=npfloat(50.0))
+    gens = {
+        0: SimpleNamespace(unit_type="pv_fixed", candidate_x_idx=0, initial_capacity=npfloat(10.0), node=n0),
+        1: SimpleNamespace(unit_type="onsw", candidate_x_idx=1, initial_capacity=npfloat(5.0), node=n0),
+        2: SimpleNamespace(unit_type="ocgt", candidate_x_idx=2, initial_capacity=npfloat(0.0), node=n0),
+    }
+    scen = SimpleNamespace(
+        name="demo",
+        data_status=True,
+        solution_dir=str(tmp_path),
+        lower_bounds=np.zeros(3, dtype=npfloat),
+        lower_bounds_abs=np.zeros(3, dtype=npfloat),
+        abs_rel_scaler=np.ones(3, dtype=npfloat),
+        config=SimpleNamespace(parameterisation="absolute", mga_space_basis="energy", mga_space_agg="unit_type"),
+        network=SimpleNamespace(nodes={0: n0}, major_lines={}),
+        fleet=SimpleNamespace(generators=gens, storages={}),
+    )
+
+    # dim_k=0 (solar), dim_k=2 (onsw), dim_k=5 (ocgt), dim_k=8 (curtailment -> skipped)
+    (mga_dir / "mga-noptima.csv").write_text(
+        "niche_id,objective,penalties,noptimal,fitness,x_0,x_1,x_2\n"
+        "optimum,80.0,0.0,1,0.0,100.0,80.0,20.0\n"
+        "nopt1,82.0,0.0,1,0.5,60.0,90.0,25.0\n"
+        "nopt2,83.0,0.0,1,0.6,150.0,70.0,15.0\n"
+        "nopt3,81.5,0.0,1,0.5,120.0,40.0,30.0\n"
+        "nopt4,84.0,0.0,1,0.6,70.0,130.0,10.0\n"
+        "nopt5,82.5,0.0,1,0.5,110.0,90.0,5.0\n"
+        "nopt6,83.5,0.0,1,0.6,90.0,70.0,40.0\n"
+        "nopt7,82.0,0.0,1,0.5,95.0,85.0,20.0\n"
+    )
+    (mga_dir / "mga-extrema.csv").write_text(
+        "niche_id,dim_k,is_min,extremum,objective,penalties,noptimal,x_0,x_1,x_2\n"
+        "nopt1,0,1,0.1,86.0,0.0,1,30.0,110.0,30.0\n"
+        "nopt2,0,0,0.9,87.0,0.0,1,190.0,60.0,10.0\n"
+        "nopt3,2,1,0.1,85.0,0.0,1,140.0,20.0,35.0\n"
+        "nopt4,2,0,0.9,88.0,0.0,1,50.0,160.0,5.0\n"
+        "nopt5,5,1,0.0,86.5,0.0,1,120.0,100.0,0.0\n"
+        "nopt6,5,0,0.5,87.5,0.0,1,80.0,60.0,55.0\n"
+        "nopt7,8,1,0.0,85.0,0.0,1,95.0,85.0,20.0\n"
+    )
+
+    df = extract_extrema_summary(scen, space="abs", include_existing=True)
+    assert list(df["capacity_col"]) == ["solar", "onsw", "ocgt"]
+    assert df.attrs["skipped_dims"] == [(8, "Curtailment")]
+    # Solar existing = 10 -> opt=110, min_ext=40, max_ext=200, min_knee=70, max_knee=160
+    solar_row = df[df["capacity_col"] == "solar"].iloc[0]
+    assert solar_row["opt_cap"] == pytest.approx(110.0)
+    assert solar_row["min_ext_cap"] == pytest.approx(40.0)
+    assert solar_row["max_ext_cap"] == pytest.approx(200.0)
+    assert solar_row["min_knee_cap"] == pytest.approx(70.0)
+    assert solar_row["max_knee_cap"] == pytest.approx(160.0)
+    assert solar_row["min_ext_obj_pct"] == pytest.approx(7.5)
+
+    # Without cost axis
+    fig1, ax1, ax_c1 = plot_extrema_ranges(scen, show_cost=False)
+    assert ax_c1 is None
+    assert ax1.get_ylim()[0] == 0.0
+    plt.close(fig1)
+
+    # With cost axis (pct and abs)
+    fig2, ax2, ax_c2 = plot_extrema_ranges(scen, show_cost=True, cost_mode="pct")
+    assert ax_c2 is not None
+    assert ax2.get_ylim()[0] == 0.0
+    assert ax_c2.get_ylim()[0] == 0.0
+    plt.close(fig2)
+
+    fig3, ax3, ax_c3 = plot_extrema_ranges(scen, dims=["solar", "ocgt"], show_cost=True, cost_mode="abs")
+    assert len(ax3.get_xticklabels()) == 2
+    assert ax_c3.get_ylim()[0] == 0.0
+    plt.close(fig3)
+
+
+def test_plot_pareto_fronts_and_tradeoff(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from firm_ce.viz.extrema_plots import load_pareto_fronts, plot_pareto_fronts, plot_pareto_tradeoff
+
+    mga_dir = tmp_path / "mga_logs"
+    mga_dir.mkdir()
+
+    n0 = SimpleNamespace(order=0, name="N0", mean_demand=npfloat(50.0))
+    gens = {
+        0: SimpleNamespace(unit_type="pv_fixed", candidate_x_idx=0, initial_capacity=npfloat(10.0), node=n0),
+        1: SimpleNamespace(unit_type="onsw", candidate_x_idx=1, initial_capacity=npfloat(5.0), node=n0),
+        2: SimpleNamespace(unit_type="ocgt", candidate_x_idx=2, initial_capacity=npfloat(0.0), node=n0),
+    }
+    scen = SimpleNamespace(
+        name="demo",
+        data_status=True,
+        solution_dir=str(tmp_path),
+        lower_bounds=np.zeros(3, dtype=npfloat),
+        lower_bounds_abs=np.zeros(3, dtype=npfloat),
+        abs_rel_scaler=np.ones(3, dtype=npfloat),
+        static=SimpleNamespace(mean_annual_demand_mwh=438_000_000.0),
+        config=SimpleNamespace(parameterisation="absolute", mga_space_basis="energy", mga_space_agg="unit_type"),
+        network=SimpleNamespace(nodes={0: n0}, major_lines={}),
+        fleet=SimpleNamespace(generators=gens, storages={}),
+    )
+
+    (mga_dir / "mga-pareto_fronts.csv").write_text(
+        "niche_id,dim_k,is_min,front_idx,extremum_val,objective,penalties,is_extremum,is_knee,x_0,x_1,x_2\n"
+        # dim_k=0 (solar): min front + max front meeting at optimum (0.25, 100.0)
+        "nopt2,0,1,0,0.10,115.0,0.0,1,0,40.0,120.0,30.0\n"
+        "nopt2,0,1,1,0.16,104.0,0.0,0,1,65.0,100.0,22.0\n"
+        "nopt2,0,1,2,0.25,100.0,0.0,0,0,100.0,80.0,20.0\n"
+        "nopt1,0,0,0,0.45,116.0,0.0,1,0,180.0,50.0,10.0\n"
+        "nopt1,0,0,1,0.36,103.5,0.0,0,1,145.0,62.0,14.0\n"
+        "nopt1,0,0,2,0.25,100.0,0.0,0,0,100.0,80.0,20.0\n"
+        # dim_k=8 (curtailment): still plotted in pareto fronts grid & tradeoff
+        "nopt18,8,1,0,0.01,110.0,0.0,1,1,85.0,85.0,25.0\n"
+        "nopt18,8,1,1,0.05,100.0,0.0,0,0,100.0,80.0,20.0\n"
+        "nopt17,8,0,0,0.20,112.0,0.0,1,1,140.0,95.0,10.0\n"
+        "nopt17,8,0,1,0.05,100.0,0.0,0,0,100.0,80.0,20.0\n"
+    )
+
+    pf = load_pareto_fronts(scen)
+    assert pf.attrs["opt_obj"] == pytest.approx(100.0)
+    assert set(pf["dim_k"].unique()) == {0, 8}
+
+    # Proposal 1: facet grid (pct and twh modes)
+    fig1, axes1 = plot_pareto_fronts(scen, cost_mode="pct", x_mode="native")
+    assert axes1.shape == (1, 2)
+    assert axes1[0, 0].get_xlim()[0] == 0.0
+    assert axes1[0, 0].get_ylim()[0] == 0.0
+    plt.close(fig1)
+
+    fig2, axes2 = plot_pareto_fronts(scen, dims=["solar"], cost_mode="abs", x_mode="twh")
+    assert axes2.shape == (1, 1)
+    assert axes2[0, 0].get_xlim()[0] == 0.0
+    assert axes2[0, 0].get_ylim()[0] == 0.0
+    plt.close(fig2)
+
+    # Proposal 3: single-dimension deep dive with stacked replacement capacities
+    fig3, (ax_top, ax_bot) = plot_pareto_tradeoff(scen, "solar", cost_mode="pct", x_mode="pct_demand")
+    assert ax_top.get_xlim()[0] == 0.0
+    assert ax_top.get_ylim()[0] == 0.0
+    assert ax_bot.get_ylim()[0] == 0.0
+    plt.close(fig3)
+
+    # Also works on curtailment (dim_k=8, which has no capacity_col of its own)
+    fig4, (ax_top4, ax_bot4) = plot_pareto_tradeoff(scen, 8, cost_mode="pct")
+    assert ax_top4.get_ylim()[0] == 0.0
+    assert ax_bot4.get_ylim()[0] == 0.0
+    plt.close(fig4)

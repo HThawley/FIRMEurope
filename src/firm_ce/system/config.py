@@ -25,9 +25,11 @@ expected_mga_hyperparameters = {
     "mga_start_div_niches": {"default": 10, "ditherable": False, "broadcastable": False, "types": ((int, 0, np.inf),)},
     "mga_new_div_niches": {"default": 0, "ditherable": False, "broadcastable": True, "types": ((int, 0, np.inf),)},
     "mga_extrema_dims": {"default": "none", "ditherable": False, "broadcastable": False, "types":
-                         ((str, ("none", "all", "all-max", "all-min", "custom")),)},
+                         ((str, None),)},
     "mga_extrema_is_min": {"default": "auto", "ditherable": False, "broadcastable": False, "types":
                            ((str, ("auto", "none", "custom")),)},
+    "mga_extrema_directions": {"default": "none", "ditherable": False, "broadcastable": False, "types":
+                               ((str, None),)},
     "mga_niche_elitism": {"default": True, "ditherable": False, "broadcastable": True, "types":
                           ((bool, ("false", "none", "true")),)},
     "mga_log_freq": {"default": 1, "ditherable": False, "broadcastable": False, "types": ((int, -1, np.inf),)},
@@ -50,7 +52,7 @@ def check_type(param_name, param_dict, item):
         if typer[0] == str:
             if not isinstance(item, typer[0]):
                 continue
-            if item not in typer[1]:
+            if typer[1] is not None and item not in typer[1]:
                 continue
         elif typer[0] == bool:
             if str(item).lower() not in ("false", "none", "true"):
@@ -185,10 +187,16 @@ class ModelConfig:
                 default = spec["default"]
                 setattr(self, param_name, config.get(param_name, default))
 
-            if self.mga_extrema_dims == "custom":
-                raise NotImplementedError("Custom 'mga_extrema_dims' not implemented yet")
-            if self.mga_extrema_is_min == "custom":
-                raise NotImplementedError("Custom 'mga_extrema_is_min' not implemented yet")
+            if isinstance(self.mga_extrema_dims, str) and self.mga_extrema_dims.lower() == "custom":
+                raise NotImplementedError(
+                    "Literal 'custom' for 'mga_extrema_dims' is deprecated; "
+                    "specify presets or semantic expressions in 'mga_extrema_directions'."
+                )
+            if isinstance(self.mga_extrema_is_min, str) and self.mga_extrema_is_min.lower() == "custom":
+                raise NotImplementedError(
+                    "Literal 'custom' for 'mga_extrema_is_min' is deprecated; "
+                    "specify signed directions in 'mga_extrema_directions'."
+                )
 
     def update(self, new_params: dict) -> None:
         for key, value in new_params.items():
