@@ -86,11 +86,10 @@ class Statistics:
 
         self.accessor = Accessor(self.solution, "GW")
         if solution_results_directory is None:
-            solution_results_directory = self.scenario.results_dir
+            solution_results_directory = getattr(self.scenario, "solution_dir", self.scenario.results_dir)
 
         self.statistics_dir = self.create_solution_directory(
             solution_results_directory,
-            f"{self.scenario.name}_{self.scenario.config.balancing_type}",
             destination_folder_name,
         )
         self.temporal_file_path = os.path.join(self.statistics_dir, "temporal_data.parquet")
@@ -122,11 +121,10 @@ class Statistics:
     @staticmethod
     def create_solution_directory(
         result_directory: str,
-        solution_name: str,
         folder: str = "statistics",
     ) -> str:
-        safe_name = sub(r"[^a-zA-Z0-9_\-]", "_", solution_name)
-        solution_dir = os.path.join(result_directory, safe_name, folder)
+        safe_folder = sub(r"[^a-zA-Z0-9_\-]", "_", folder)
+        solution_dir = os.path.join(result_directory, safe_folder)
         os.makedirs(solution_dir, exist_ok=True)
         return solution_dir
 

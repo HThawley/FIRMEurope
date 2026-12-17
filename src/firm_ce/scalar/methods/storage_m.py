@@ -43,8 +43,10 @@ def create_dynamic_copy(
         line_copy,
         storage_instance.cost,  # This remains static
         storage_instance.initial_soc,
+        storage_instance.tech_group,
     )
     storage_copy.unit_type_idx = storage_instance.unit_type_idx
+    storage_copy.tech_group_idx = storage_instance.tech_group_idx
 
     if storage_instance.inflows:
         storage_copy.data_status = storage_instance.data_status

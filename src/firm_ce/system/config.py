@@ -174,14 +174,17 @@ class ModelConfig:
             # 3-Axis MGA Fitness Space Configuration
             self.mga_space_basis = str(config.get("mga_space_basis", "capacity")).lower()
             self.mga_space_norm = str(config.get("mga_space_norm", self.parameterisation)).lower()
-            self.mga_space_agg = str(config.get("mga_space_agg", "unit_type")).lower()
+            self.mga_space_agg = str(config.get("mga_space_agg", "unit_type")).lower().replace("-", "_")
 
             if self.mga_space_basis not in ("capacity", "energy"):
                 raise ValueError(f"Invalid mga_space_basis '{self.mga_space_basis}'. Expected 'capacity' or 'energy'.")
             if self.mga_space_norm not in ("relative", "absolute"):
                 raise ValueError(f"Invalid mga_space_norm '{self.mga_space_norm}'. Expected 'relative' or 'absolute'.")
-            if self.mga_space_agg not in ("unit_type", "node", "none"):
-                raise ValueError(f"Invalid mga_space_agg '{self.mga_space_agg}'. Expected 'unit_type', 'node', or 'none'.")
+            if self.mga_space_agg not in ("unit_type", "tech_group", "node", "none"):
+                raise ValueError(
+                    f"Invalid mga_space_agg '{self.mga_space_agg}'. "
+                    "Expected 'unit_type', 'tech_group', 'node', or 'none'."
+                )
 
             for param_name, spec in expected_mga_hyperparameters.items():
                 default = spec["default"]

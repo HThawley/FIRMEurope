@@ -135,8 +135,14 @@ class MhmgaSolver(MhmgaSolverBase):
                 model_folder = self.config.restart_optimisation
                 if not os.path.isabs(model_folder) and not model_folder.replace("\\", "/").startswith("results/"):
                     model_folder = os.path.join("results", model_folder)
-                scenario_subdir = os.path.basename(self.scenario.solution_dir)
-                pop_dir = os.path.join(model_folder, scenario_subdir)
+                pop_markers = ("latest_population.npy", "population.bin", "latest_population.csv")
+                if any(os.path.exists(os.path.join(model_folder, m)) for m in pop_markers):
+                    pop_dir = model_folder
+                else:
+                    legacy_subdir = os.path.join(
+                        model_folder, f"{self.scenario.name}_{self.config.balancing_type}"
+                    )
+                    pop_dir = legacy_subdir if os.path.isdir(legacy_subdir) else model_folder
             elif getattr(self.config, "model_location", None) == "new":
                 pop_dir = "results/temp"
             else:

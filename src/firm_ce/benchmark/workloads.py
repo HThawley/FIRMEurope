@@ -36,9 +36,9 @@ def resolve_results_solution_dir(scenario, model_folder: Optional[str]) -> str:
 
     Accepts:
       - ``"latest"``: picks the most recently created non-temp folder in ``results/``.
-      - A direct path to a scenario folder containing population logs (e.g. ``results/.../7percent_full``).
-      - A model-level results folder (e.g. ``results/firmeur_...`` or ``firmeur_...``), automatically
-        appending the scenario subdirectory ``<scenario_name>_<balancing_type>``.
+      - A direct path to a results folder containing population logs
+        (e.g. ``results/<model_name>_<scenario>_<timestamp>`` or ``<model_name>_<scenario>_<timestamp>``).
+      - A legacy model-level results folder containing a scenario subdirectory.
     """
     if model_folder is None:
         raise ValueError("`model_folder` must be provided for population-based benchmark workloads.")

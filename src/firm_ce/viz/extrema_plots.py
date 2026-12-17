@@ -14,7 +14,7 @@ from firm_ce.common.typing import npfloat
 from firm_ce.system.taxonomy import TechTaxonomy
 from firm_ce.viz.style import PlotStyle, get_color
 
-# Default mapping from 10-component MGA energy-space dim_k (ExtractEnergySpaceTensor)
+# Default mapping from 10-component MGA tech_group energy-space dim_k (AGG_TECH_GROUP)
 # to (TechTaxonomy column, display label, color key).
 # dim_k = 8 (curtailment) has no built-capacity counterpart (mapped to None).
 ENERGY_DIM_TO_CAPACITY: Dict[int, Tuple[Optional[str], str, str]] = {
@@ -30,20 +30,44 @@ ENERGY_DIM_TO_CAPACITY: Dict[int, Tuple[Optional[str], str, str]] = {
     9: ("trans", "Transmission", "trans"),
 }
 
+# Mapping from 14-component MGA unit_type energy-space dim_k (AGG_UNIT_TYPE)
+ENERGY_UNIT_TYPE_DIM_TO_CAPACITY: Dict[int, Tuple[Optional[str], str, str]] = {
+    0: ("pv_fixed", "Fixed Solar PV", "pv_fixed"),
+    1: ("pv_track", "Tracking Solar PV", "pv_track"),
+    2: ("offw", "Offshore Wind", "offw"),
+    3: ("onsw", "Onshore Wind", "onsw"),
+    4: ("nuclear", "Nuclear", "nuclear"),
+    5: ("nuclear_lte", "Nuclear (LTE)", "nuclear_lte"),
+    6: ("biomass", "Biomass", "biomass"),
+    7: ("biogas", "Biogas", "biogas"),
+    8: ("ocgt", "Fossil Gas", "ocgt"),
+    9: ("phes", "PHES", "phes"),
+    10: ("bess4h", "BESS 4h", "bess4h"),
+    11: ("bess2h", "BESS 2h", "bess2h"),
+    12: (None, "Curtailment", "Curtailment"),
+    13: ("trans", "Transmission", "trans"),
+}
+
 _CAPACITY_GROUP_TO_TAXONOMY: Dict[str, Tuple[str, str, str]] = {
+    "pv": ("solar", "Solar PV", "solar"),
     "pv_fixed": ("pv_fixed", "Fixed Solar PV", "pv_fixed"),
     "pv_track": ("pv_track", "Tracking Solar PV", "pv_track"),
     "offw": ("offw", "Offshore Wind", "offw"),
     "onsw": ("onsw", "Onshore Wind", "onsw"),
+    "nuke": ("nuke_all", "Nuclear", "nuke_all"),
     "nuclear": ("nuclear", "Nuclear", "nuclear"),
     "nuclear_lte": ("nuclear_lte", "Nuclear (LTE)", "nuclear_lte"),
+    "bioe": ("bio", "Bioenergy", "bio"),
     "biomass": ("biomass", "Biomass", "biomass"),
     "biogas": ("biogas", "Biogas", "biogas"),
     "ocgt": ("ocgt", "Fossil Gas", "ocgt"),
     "phes_power": ("phes", "PHES (Power)", "phes"),
     "phes_energy": ("phes_e", "PHES (Energy)", "phes_e"),
+    "bess_power": ("bess", "Battery", "bess"),
+    "bess_energy": ("bess_e", "Battery (Energy)", "bess_e"),
     "bess2h_power": ("bess2h", "BESS 2h", "bess2h"),
     "bess4h_power": ("bess4h", "BESS 4h", "bess4h"),
+    "transmission": ("trans", "Transmission", "trans"),
     "ac_ohl_transmission": ("ac_ohl_transmission", "AC OHL", "AC OHL"),
     "ac_ohl_mountain_transmission": ("ac_ohl_mountain_transmission", "AC OHL (Mtn)", "AC OHL (Mountain)"),
     "dc_subsea_transmission": ("dc_subsea_transmission", "DC Subsea", "DC Subsea"),
@@ -77,12 +101,15 @@ def _resolve_dim_map(
         return dict(dim_map)
 
     basis = str(getattr(scenario.config, "mga_space_basis", "energy")).lower()
-    agg = str(getattr(scenario.config, "mga_space_agg", "unit_type")).lower()
+    agg = str(getattr(scenario.config, "mga_space_agg", "unit_type")).lower().replace("-", "_")
 
-    if basis == "energy" and agg == "unit_type":
+    if basis == "energy" and agg == "tech_group":
         return dict(ENERGY_DIM_TO_CAPACITY)
 
-    if basis == "capacity" and agg == "unit_type":
+    if basis == "energy" and agg == "unit_type":
+        return dict(ENERGY_UNIT_TYPE_DIM_TO_CAPACITY)
+
+    if basis == "capacity" and agg in ("unit_type", "tech_group"):
         groups = getattr(scenario, "projection_groups", None)
         if groups is None:
             scenario.build_capacity_space_scaler()

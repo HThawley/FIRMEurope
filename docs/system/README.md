@@ -8,8 +8,8 @@ The `firm_ce.system` subpackage represents the backend-agnostic domain layer of 
 ## Module Breakdown
 
 ### 1. [`config.py`](./src/firm_ce/system/config.py)
-- **`expected_mga_hyperparameters()` & `parse_and_validate_mga(config_dict, logger)`**: Defines and validates all multi-step MHMGA hyperparameters (`mga_iter`, `mga_pop_size`, `mga_space_basis`, `mga_space_norm`, `mga_space_agg`, etc.).
-- **`class ModelConfig`**: Typed configuration object storing solver settings (`type`, `backend`, `balancing_type`, `parameterisation`, `fixed_costs_threshold`, `limit_timesteps`, `interval_aggregation`, `demand_multiple`, DE settings, and MHMGA step arrays).
+- **`expected_mga_hyperparameters` & `parse_and_validate_mga(config_dict, logger)`**: Defines and validates all multi-step MHMGA hyperparameters (`mga_iter`, `mga_pop_size`, `mga_space_basis`, `mga_space_norm`, `mga_space_agg`, `mga_extrema_directions`, and backwards-compatible `mga_extrema_dims` / `mga_extrema_is_min`, etc.).
+- **`class ModelConfig`**: Typed configuration object storing solver settings (`type`, `backend`, `balancing_type`, `parameterisation`, `fixed_costs_threshold`, `limit_timesteps`, `interval_aggregation`, `demand_multiple`, DE settings, and MHMGA step/direction settings).
 
 ### 2. [`parameters.py`](./src/firm_ce/system/parameters.py)
 - **`ScenarioParameters` (`@jitclass`)**: Holds static horizon and calendar parameters (`resolution`, `start_year`, `start_month`, `first_year`, `final_year`, `year_count`, `year_float`, `intervals_count`, `year_first_t`, `year_of_interval`, `allowance`, `mean_annual_demand_mwh`, `demand_sum_mwh`).

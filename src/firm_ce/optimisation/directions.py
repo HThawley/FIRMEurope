@@ -17,7 +17,7 @@ from mga.directions import (
 
 from firm_ce.common.typing import npfloat
 
-# Canonical 10-component energy-space order matching ExtractEnergySpaceTensor in tensor/solution.py
+# Canonical 10-component tech_group energy-space order matching ExtractEnergySpaceTensor (AGG_TECH_GROUP)
 TENSOR_ENERGY_DIM_NAMES: tuple[str, ...] = (
     "pv",
     "offw",
@@ -27,6 +27,24 @@ TENSOR_ENERGY_DIM_NAMES: tuple[str, ...] = (
     "ocgt",
     "phes_dis",
     "bess_dis",
+    "curtail",
+    "transmission",
+)
+
+# Canonical 14-component unit_type energy-space order matching SolutionTensor.nodal_energy (AGG_UNIT_TYPE)
+TENSOR_ENERGY_UNIT_TYPE_DIM_NAMES: tuple[str, ...] = (
+    "pv_fixed",
+    "pv_track",
+    "offw",
+    "onsw",
+    "nuclear",
+    "nuclear_lte",
+    "biomass",
+    "biogas",
+    "ocgt",
+    "phes_dis",
+    "bess4h_dis",
+    "bess2h_dis",
     "curtail",
     "transmission",
 )
@@ -46,13 +64,13 @@ _SEMANTIC_ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "fossil_gas": ("ocgt", "ccgt"),
     "phes": ("phes_dis", "phes_power", "aa_phes", "e_phes"),
     "phes_e": ("phes_energy",),
-    "bess": ("bess_dis", "bess2h_power", "bess4h_power", "bess2h", "bess4h"),
-    "battery": ("bess_dis", "bess2h_power", "bess4h_power", "bess2h", "bess4h"),
+    "bess": ("bess_dis", "bess4h_dis", "bess2h_dis", "bess_power", "bess2h_power", "bess4h_power", "bess2h", "bess4h"),
+    "battery": ("bess_dis", "bess4h_dis", "bess2h_dis", "bess_power", "bess2h_power", "bess4h_power", "bess2h", "bess4h"),
     "curtailment": ("curtail",),
     "vre": ("pv", "pv_fixed", "pv_track", "onsw", "offw"),
     "renewable": ("pv", "pv_fixed", "pv_track", "onsw", "offw"),
     "renewables": ("pv", "pv_fixed", "pv_track", "onsw", "offw"),
-    "storage": ("phes_dis", "bess_dis", "phes_power", "bess2h_power", "bess4h_power"),
+    "storage": ("phes_dis", "bess_dis", "bess4h_dis", "bess2h_dis", "phes_power", "bess_power", "bess2h_power", "bess4h_power"),
 }
 
 _TERM_RE = re.compile(
@@ -63,7 +81,7 @@ _TERM_RE = re.compile(
 def get_scaled_space_dim_names(scenario, config, scaled_ndim: int) -> list[str]:
     """Resolves canonical dimension names for the active 3-axis MGA scaled space."""
     basis = str(getattr(config, "mga_space_basis", "capacity")).lower()
-    agg = str(getattr(config, "mga_space_agg", "unit_type")).lower()
+    agg = str(getattr(config, "mga_space_agg", "unit_type")).lower().replace("-", "_")
     backend = str(getattr(config, "backend", "scalar")).lower()
 
     if agg == "node":
@@ -74,13 +92,21 @@ def get_scaled_space_dim_names(scenario, config, scaled_ndim: int) -> list[str]:
 
     if basis == "energy":
         if backend == "tensor":
-            comp_names = list(TENSOR_ENERGY_DIM_NAMES)
+            comp_names = (
+                list(TENSOR_ENERGY_DIM_NAMES)
+                if agg == "tech_group"
+                else list(TENSOR_ENERGY_UNIT_TYPE_DIM_NAMES)
+            )
         else:
-            gen_types = sorted({g.unit_type for g in scenario.fleet.generators.values()})
-            sto_types = sorted({s.unit_type for s in scenario.fleet.storages.values()})
+            if agg == "tech_group":
+                gen_types = sorted({getattr(g, "tech_group", g.unit_type) for g in scenario.fleet.generators.values()})
+                sto_types = sorted({getattr(s, "tech_group", s.unit_type) for s in scenario.fleet.storages.values()})
+            else:
+                gen_types = sorted({g.unit_type for g in scenario.fleet.generators.values()})
+                sto_types = sorted({s.unit_type for s in scenario.fleet.storages.values()})
             comp_names = gen_types + sto_types + ["transmission"]
 
-        if agg == "unit_type" and len(comp_names) == scaled_ndim:
+        if agg in ("unit_type", "tech_group") and len(comp_names) == scaled_ndim:
             return comp_names
         if agg == "none":
             nodes = sorted(scenario.network.nodes.values(), key=lambda n: n.order)
@@ -88,7 +114,7 @@ def get_scaled_space_dim_names(scenario, config, scaled_ndim: int) -> list[str]:
             if len(names) == scaled_ndim:
                 return names
 
-    if basis == "capacity" and agg == "unit_type":
+    if basis == "capacity" and agg in ("unit_type", "tech_group"):
         groups = getattr(scenario, "projection_groups", None)
         if groups is None and hasattr(scenario, "build_capacity_space_scaler"):
             scenario.build_capacity_space_scaler()

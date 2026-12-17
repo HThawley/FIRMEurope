@@ -428,13 +428,13 @@ def extract_energy_space_scalar(
     # 1. Generators (gross generation)
     for gen in solution.fleet.generators.values():
         n = gen.node.order
-        slot = (gen.unit_type_idx - 2) // 2
+        slot = gen.tech_group_idx if agg_mode == 3 else (gen.unit_type_idx - 2) // 2
         if gen.is_flexible:
             e_gwh = gen.lt_generation
         else:
             e_gwh = np.sum(gen.data) * gen.capacity * res
 
-        if agg_mode == 1:  # AGG_UNIT_TYPE
+        if agg_mode == 1 or agg_mode == 3:  # AGG_UNIT_TYPE or AGG_TECH_GROUP
             w = (inv_nodes / nodal_demand_totals[n]) if norm_mode == 0 else inv_sys
             scaled_slice[slot] += e_gwh * w
         elif agg_mode == 2:  # AGG_NODE
@@ -447,10 +447,10 @@ def extract_energy_space_scalar(
     # 2. Storages (gross discharge)
     for sto in solution.fleet.storages.values():
         n = sto.node.order
-        slot = sto.unit_type_idx - 2 - n_gen_types
+        slot = sto.tech_group_idx if agg_mode == 3 else sto.unit_type_idx - 2 - n_gen_types
         e_gwh = sto.lt_generation
 
-        if agg_mode == 1:  # AGG_UNIT_TYPE
+        if agg_mode == 1 or agg_mode == 3:  # AGG_UNIT_TYPE or AGG_TECH_GROUP
             w = (inv_nodes / nodal_demand_totals[n]) if norm_mode == 0 else inv_sys
             scaled_slice[slot] += e_gwh * w
         elif agg_mode == 2:  # AGG_NODE
@@ -466,7 +466,7 @@ def extract_energy_space_scalar(
         n = node.order
         curt_gwh = np.sum(np.abs(node.curtail)) * res
 
-        if agg_mode == 1:  # AGG_UNIT_TYPE
+        if agg_mode == 1 or agg_mode == 3:  # AGG_UNIT_TYPE or AGG_TECH_GROUP
             w = (inv_nodes / nodal_demand_totals[n]) if norm_mode == 0 else inv_sys
             scaled_slice[curt_slot] += curt_gwh * w
         elif agg_mode == 2:  # AGG_NODE

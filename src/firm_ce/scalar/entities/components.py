@@ -15,6 +15,7 @@ from firm_ce.common.typing import (
     npfloat,
     unicode_type,
 )
+from firm_ce.io.config_validation import is_nan
 from firm_ce.scalar.entities.costs import (
     LTCosts,
     LTCosts_InstanceType,
@@ -106,6 +107,8 @@ if JIT_ENABLED:
         ("line", Line_InstanceType),
         ("unit_type", unicode_type),
         ("unit_type_idx", nbintp),
+        ("tech_group", unicode_type),
+        ("tech_group_idx", nbintp),
         ("is_flexible", boolean),
         ("is_baseload", boolean),
         ("min_operating", nbfloat),
@@ -153,6 +156,7 @@ class Generator:
         is_baseload: boolean = False,
         min_operating: nbfloat = 0.0,
         availability: nbfloat = 1.0,
+        tech_group: unicode_type = "",
     ) -> None:
         self.object_class = "generator"
         self.static_instance = static_instance
@@ -164,6 +168,9 @@ class Generator:
         self.min_build = min_build  # GW/year
         self.initial_capacity = capacity  # GW
         self.unit_type = unit_type
+        self.unit_type_idx = -1
+        self.tech_group = tech_group if tech_group != "" else unit_type
+        self.tech_group_idx = -1
         self.is_flexible = is_flexible
         self.is_baseload = is_baseload
         self.min_operating = min_operating
@@ -220,6 +227,8 @@ if JIT_ENABLED:
         ("line", Line_InstanceType),
         ("unit_type", unicode_type),
         ("unit_type_idx", nbintp),
+        ("tech_group", unicode_type),
+        ("tech_group_idx", nbintp),
         ("cost", UnitCost_InstanceType),
         ("candidate_p_x_idx", nbintp),
         ("candidate_e_x_idx", nbintp),
@@ -278,6 +287,7 @@ class Storage:
         line: Line_InstanceType,
         cost: UnitCost_InstanceType,
         initial_soc: nbfloat = 0.5,
+        tech_group: unicode_type = "",
     ) -> None:
         self.object_class = "storage"
         self.static_instance = static_instance
@@ -297,6 +307,9 @@ class Storage:
         self.min_build_p = min_build_p  # GW/year
         self.min_build_e = min_build_e  # GWh/year
         self.unit_type = unit_type
+        self.unit_type_idx = -1
+        self.tech_group = tech_group if tech_group != "" else unit_type
+        self.tech_group_idx = -1
         self.node = node
         self.line = line
         self.cost = cost
@@ -402,6 +415,12 @@ def construct_Generator_object(
     min_build = float(generator_dict["min_build"])
     capacity = float(generator_dict["initial_capacity"])
     unit_type = str(generator_dict["unit_type"])
+    raw_tech_group = generator_dict.get("tech_group", "")
+    tech_group = (
+        unit_type
+        if (raw_tech_group is None or is_nan(raw_tech_group) or str(raw_tech_group).strip() == "")
+        else str(raw_tech_group).strip()
+    )
     is_flexible = parse_boolean(generator_dict.get("is_flexible", False))
     is_baseload = parse_boolean(generator_dict.get("is_baseload", False))
     min_operating = float(generator_dict.get("min_operating", 0.0))
@@ -445,6 +464,7 @@ def construct_Generator_object(
         is_baseload,
         min_operating,
         availability,
+        tech_group,
     )
 
 
@@ -477,6 +497,12 @@ def construct_Storage_object(
     min_build_p = float(storage_dict["min_build_p"])
     min_build_e = float(storage_dict["min_build_e"])
     unit_type = str(storage_dict["unit_type"])
+    raw_tech_group = storage_dict.get("tech_group", "")
+    tech_group = (
+        unit_type
+        if (raw_tech_group is None or is_nan(raw_tech_group) or str(raw_tech_group).strip() == "")
+        else str(raw_tech_group).strip()
+    )
 
     node = next(node for node in nodes_object_dict.values() if node.name == str(storage_dict["node"]))
     line = next(line for line in lines_object_dict.values() if line.name == str(storage_dict["line"]))
@@ -510,6 +536,7 @@ def construct_Storage_object(
         line,
         cost,
         initial_soc,
+        tech_group,
     )
 
 

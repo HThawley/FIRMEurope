@@ -1,6 +1,9 @@
 # type: ignore
+import csv
+from datetime import datetime
 import gc
 import os
+import shutil
 from re import sub
 from typing import Dict
 
@@ -9,6 +12,7 @@ from numpy.typing import NDArray
 from scipy.optimize import OptimizeResult
 
 from firm_ce.common.helpers import parse_comma_separated
+from firm_ce.common.logging import init_model_logger, init_results_directory
 from firm_ce.common.typing import npfloat, npintp
 from firm_ce.io.binary_logs import recover_interrupted_run
 from firm_ce.io.data_model import ModelData
@@ -50,7 +54,7 @@ class Scenario:
         scenario_id: int,
     ) -> None:
         self.data_status = False
-        self.logger, self.results_dir = model_data.logger, model_data.results_dir
+        self.logger = model_data.logger
 
         self.model_data = model_data
         self.config = config
@@ -58,8 +62,21 @@ class Scenario:
         self.id = scenario_id
         self.name = self.scenario_data["scenario_name"].lower()
 
-        safe_name = sub(r"[^a-zA-Z0-9_\-]", "_", f"{self.name}_{self.config.balancing_type}")
-        self.solution_dir = os.path.join(self.results_dir, safe_name)
+        model_location = getattr(model_data, "model_location", None)
+        logging_flag = getattr(model_data, "logging_flag", True)
+        if model_location == "new" and logging_flag:
+            timestamp = getattr(model_data, "run_timestamp", datetime.now().strftime("%Y%m%d_%H%M%S"))
+            self.results_dir = init_results_directory(
+                model_data.model_name,
+                logging_flag,
+                "new",
+                scenario_name=self.name,
+                timestamp=timestamp,
+            )
+            self.solution_dir = self.results_dir
+        else:
+            self.results_dir = model_data.results_dir
+            self.solution_dir = self.results_dir
 
         self.network = construct_Network_object(
             self.get_scenario_dicts(model_data.nodes),
@@ -100,8 +117,69 @@ class Scenario:
     def __repr__(self):
         return f"Scenario({self.id!r} {self.name!r})"
 
+    def write_scenario_archive(self) -> str:
+        """
+        Writes `<solution_dir>/scenario_archive.csv` containing the header and
+        only the row corresponding to this scenario from `scenarios.csv`.
+        """
+        os.makedirs(self.solution_dir, exist_ok=True)
+        archive_path = os.path.join(self.solution_dir, "scenario_archive.csv")
+        config_dir = getattr(self.model_data, "config_directory", None)
+        scenarios_csv = os.path.join(config_dir, "scenarios.csv") if config_dir else None
+
+        if scenarios_csv and os.path.isfile(scenarios_csv):
+            with open(scenarios_csv, "r", newline="", encoding="utf-8") as fin:
+                rows = list(csv.reader(fin))
+            if rows:
+                header = rows[0]
+                name_idx = header.index("scenario_name") if "scenario_name" in header else None
+                id_idx = header.index("id") if "id" in header else None
+                matched_rows = []
+                for row in rows[1:]:
+                    if name_idx is not None and row[name_idx].strip().lower() == self.name:
+                        matched_rows.append(row)
+                        break
+                    if name_idx is None and id_idx is not None and str(row[id_idx]).strip() == str(self.id):
+                        matched_rows.append(row)
+                        break
+                with open(archive_path, "w", newline="", encoding="utf-8") as fout:
+                    writer = csv.writer(fout)
+                    writer.writerow(header)
+                    writer.writerows(matched_rows)
+                return archive_path
+
+        # Fallback when scenario is instantiated without a scenarios.csv on disk
+        keys = list(self.scenario_data.keys())
+        with open(archive_path, "w", newline="", encoding="utf-8") as fout:
+            writer = csv.DictWriter(fout, fieldnames=keys)
+            writer.writeheader()
+            writer.writerow(self.scenario_data)
+        return archive_path
+
     def create_solution_directory(self) -> None:
         os.makedirs(self.solution_dir, exist_ok=True)
+
+        # Ensure file logger writes to `<solution_dir>/log.txt` for per-scenario runs
+        if getattr(self.model_data, "model_location", None) == "new" and getattr(self.model_data, "logging_flag", True):
+            log_path = os.path.abspath(os.path.join(self.solution_dir, "log.txt"))
+            has_handler = any(
+                getattr(h, "baseFilename", None) and os.path.abspath(h.baseFilename) == log_path
+                for h in getattr(self.logger, "handlers", [])
+            )
+            if not has_handler:
+                self.logger = init_model_logger(self.solution_dir)
+
+        config_dir = getattr(self.model_data, "config_directory", None)
+        config_csv = os.path.join(config_dir, "config.csv") if config_dir else None
+        config_archive = os.path.join(self.solution_dir, "config_archive.csv")
+        if config_csv and os.path.isfile(config_csv) and (
+            getattr(self.model_data, "model_location", None) == "new" or not os.path.exists(config_archive)
+        ):
+            shutil.copy(config_csv, config_archive)
+
+        scenario_archive = os.path.join(self.solution_dir, "scenario_archive.csv")
+        if getattr(self.model_data, "model_location", None) == "new" or not os.path.exists(scenario_archive):
+            self.write_scenario_archive()
 
     def assign_indices_and_get_abs_bounds(self) -> tuple[NDArray[npfloat], NDArray[npfloat]]:
         lower, upper, asset_node_map = assign_indices_and_get_abs_bounds(self.fleet, self.network)

@@ -13,7 +13,9 @@ from firm_ce.scalar.wrappers import (
 from firm_ce.tensor.solution import (
     AGG_NODE,
     AGG_NONE,
+    AGG_TECH_GROUP,
     AGG_UNIT_TYPE,
+    N_ENERGY_COMPONENTS,
     N_MGA_ENERGY_COMPONENTS,
     NORM_ABSOLUTE,
     NORM_RELATIVE,
@@ -59,9 +61,14 @@ def _allocate_details_array(scenario, config, extrema_count: int) -> np.ndarray:
     )
 
 
-def _resolve_energy_space_dims(scenario, config, n_components: int) -> Tuple[npintp, npintp, npintp]:
+def _resolve_energy_space_dims(
+    scenario,
+    config,
+    n_components: int,
+    n_tech_group_components: Optional[int] = None,
+) -> Tuple[npintp, npintp, npintp]:
     norm_str = getattr(config, "mga_space_norm", config.parameterisation).lower()
-    agg_str = getattr(config, "mga_space_agg", "unit_type").lower()
+    agg_str = getattr(config, "mga_space_agg", "unit_type").lower().replace("-", "_")
 
     norm_code = NORM_RELATIVE if norm_str == "relative" else NORM_ABSOLUTE
     n_nodes = len(scenario.network.nodes)
@@ -69,6 +76,9 @@ def _resolve_energy_space_dims(scenario, config, n_components: int) -> Tuple[npi
     if agg_str == "unit_type":
         agg_code = AGG_UNIT_TYPE
         scaled_ndim = n_components
+    elif agg_str == "tech_group":
+        agg_code = AGG_TECH_GROUP
+        scaled_ndim = n_tech_group_components if n_tech_group_components is not None else n_components
     elif agg_str == "node":
         agg_code = AGG_NODE
         scaled_ndim = n_nodes
@@ -151,7 +161,9 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
 
             if backend == "tensor":
                 pool = create_solution_pool(scenario.x0, scenario.staticTensor)
-                norm_code, agg_code, scaled_ndim = _resolve_energy_space_dims(scenario, config, N_MGA_ENERGY_COMPONENTS)
+                norm_code, agg_code, scaled_ndim = _resolve_energy_space_dims(
+                    scenario, config, N_ENERGY_COMPONENTS, N_MGA_ENERGY_COMPONENTS
+                )
                 extrema_directions = resolve_firm_extrema_directions(scenario, config, int(scaled_ndim))
                 details_buf = _allocate_details_array(scenario, config, extrema_directions.shape[0]) if save_details else None
                 det_arg = details_buf if save_details else np.empty((1, 1, 1), dtype=npfloat)
@@ -177,8 +189,13 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
                 )
 
             elif backend == "scalar":
-                n_gen_types = len({g.unit_type for g in scenario.fleet.generators.values()})
-                n_sto_types = len({s.unit_type for s in scenario.fleet.storages.values()})
+                agg_str = getattr(config, "mga_space_agg", "unit_type").lower().replace("-", "_")
+                if agg_str == "tech_group":
+                    n_gen_types = len({getattr(g, "tech_group", g.unit_type) for g in scenario.fleet.generators.values()})
+                    n_sto_types = len({getattr(s, "tech_group", s.unit_type) for s in scenario.fleet.storages.values()})
+                else:
+                    n_gen_types = len({g.unit_type for g in scenario.fleet.generators.values()})
+                    n_sto_types = len({s.unit_type for s in scenario.fleet.storages.values()})
                 n_energy_types = n_gen_types + n_sto_types + 1
 
                 norm_code, agg_code, scaled_ndim = _resolve_energy_space_dims(scenario, config, n_energy_types)

@@ -53,28 +53,42 @@ def test_resolve_firm_extrema_directions_presets_and_semantics():
     scenario = _dummy_scenario()
     rng = np.random.default_rng(42)
 
-    # 1. Legacy mga_extrema_dims="all"
+    # 1. Legacy mga_extrema_dims="all" (tech_group: 10 components)
     cfg_legacy = SimpleNamespace(
         backend="tensor",
         mga_space_basis="energy",
-        mga_space_agg="unit_type",
+        mga_space_agg="tech_group",
         mga_extrema_dims="all",
         mga_extrema_directions="none",
     )
     dirs_legacy = resolve_firm_extrema_directions(scenario, cfg_legacy, scaled_ndim=10, rng=rng)
     assert dirs_legacy.shape == (20, 10)
 
-    # 2. Mixed presets + semantic expressions separated by ';'
+    # 2. Mixed presets + semantic expressions separated by ';' (accepts tech-group alias)
     cfg_mixed = SimpleNamespace(
         backend="tensor",
         mga_space_basis="energy",
-        mga_space_agg="unit_type",
+        mga_space_agg="tech-group",
         mga_extrema_dims="none",
         mga_extrema_directions="all-min; +wind -solar; +nuclear -ocgt; sobol-sphere:4",
     )
     dirs_mixed = resolve_firm_extrema_directions(scenario, cfg_mixed, scaled_ndim=10, rng=rng)
     assert dirs_mixed.shape == (10 + 2 + 4, 10)
     assert np.allclose(np.linalg.norm(dirs_mixed, axis=1), 1.0)
+
+    # 2b. Granular unit_type energy space (14 components)
+    cfg_ut = SimpleNamespace(
+        backend="tensor",
+        mga_space_basis="energy",
+        mga_space_agg="unit_type",
+        mga_extrema_dims="none",
+        mga_extrema_directions="+solar -bess",
+    )
+    ut_names = get_scaled_space_dim_names(scenario, cfg_ut, scaled_ndim=14)
+    assert len(ut_names) == 14
+    assert ut_names[0] == "pv_fixed" and ut_names[1] == "pv_track"
+    dirs_ut = resolve_firm_extrema_directions(scenario, cfg_ut, scaled_ndim=14, rng=rng)
+    assert dirs_ut.shape == (1, 14)
 
     # 3. Node aggregation space
     cfg_node = SimpleNamespace(

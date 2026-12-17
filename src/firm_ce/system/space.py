@@ -235,6 +235,15 @@ def assign_unit_type_idx(fleet, network, backend: str) -> tuple[Dict[str, int], 
     """
     backend = backend.lower()
 
+    gen_groups = sorted(list(set(getattr(g, "tech_group", g.unit_type) for g in fleet.generators.values())))
+    sto_groups = sorted(list(set(getattr(s, "tech_group", s.unit_type) for s in fleet.storages.values())))
+    gen_group_idx = {tg: idx for idx, tg in enumerate(gen_groups)}
+    sto_group_idx = {tg: len(gen_groups) + idx for idx, tg in enumerate(sto_groups)}
+    for g in fleet.generators.values():
+        g.tech_group_idx = gen_group_idx[getattr(g, "tech_group", g.unit_type)]
+    for s in fleet.storages.values():
+        s.tech_group_idx = sto_group_idx[getattr(s, "tech_group", s.unit_type)]
+
     if backend == "tensor":
         tensor_unit_types = [
             "nuclear",
@@ -296,7 +305,7 @@ def build_capacity_space_scaler(
     space_agg: str | None = None,
 ) -> np.ndarray:
     space_norm = (space_norm or getattr(scenario.config, "mga_space_norm", scenario.config.parameterisation)).lower()
-    space_agg = (space_agg or getattr(scenario.config, "mga_space_agg", "unit_type")).lower()
+    space_agg = (space_agg or getattr(scenario.config, "mga_space_agg", "unit_type")).lower().replace("-", "_")
     param_mode = scenario.config.parameterisation.lower()
 
     n_vars = len(scenario.lower_bounds_abs)
@@ -327,6 +336,32 @@ def build_capacity_space_scaler(
         for line in scenario.network.major_lines.values():
             if line.candidate_x_idx != -1:
                 groups[line.unit_type].append(line.candidate_x_idx)
+
+        k_dims = len(groups)
+        proj = np.zeros((n_vars, k_dims), dtype=npfloat)
+        for k, (_, indices) in enumerate(groups.items()):
+            weight = (1.0 / len(indices)) if space_norm == "relative" else 1.0
+            proj[indices, k] = row_scale[indices] * weight
+
+        scenario.projection_groups = groups
+        return proj
+
+    if space_agg == "tech_group":
+        groups = defaultdict(list)
+        for gen in scenario.fleet.generators.values():
+            if gen.candidate_x_idx != -1:
+                tg = getattr(gen, "tech_group", gen.unit_type)
+                groups[tg].append(gen.candidate_x_idx)
+        for sto in scenario.fleet.storages.values():
+            tg = getattr(sto, "tech_group", sto.unit_type)
+            if sto.candidate_p_x_idx != -1 and sto.candidate_p_x_idx not in groups[f"{tg}_power"]:
+                groups[f"{tg}_power"].append(sto.candidate_p_x_idx)
+            if sto.candidate_e_x_idx != -1 and sto.candidate_e_x_idx not in groups[f"{tg}_energy"]:
+                groups[f"{tg}_energy"].append(sto.candidate_e_x_idx)
+        for line in scenario.network.major_lines.values():
+            if line.candidate_x_idx != -1:
+                tg = getattr(line, "tech_group", "transmission")
+                groups[tg].append(line.candidate_x_idx)
 
         k_dims = len(groups)
         proj = np.zeros((n_vars, k_dims), dtype=npfloat)

@@ -88,7 +88,7 @@ def validate_model_config(config_dict, model_logger):
         "mga_steps": validate_positive_int,
         "mga_space_basis": lambda v: str(v).lower() in ("capacity", "energy"),
         "mga_space_norm": lambda v: str(v).lower() in ("relative", "absolute"),
-        "mga_space_agg": lambda v: str(v).lower() in ("unit_type", "node", "none"),
+        "mga_space_agg": lambda v: str(v).lower().replace("-", "_") in ("unit_type", "tech_group", "node", "none"),
     }
 
     known_keys = set(validators.keys()) | set(expected_mga_hyperparameters.keys())

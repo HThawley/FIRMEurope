@@ -764,14 +764,14 @@ def test_run_statistics_handles_unlimited_fuels_and_noptima_idx(tmp_path):
 
     # Optimum (idx=0) writes to `statistics` (no suffix)
     run_statistics(scen, write=True)
-    opt_dir = tmp_path / "demo_full" / "statistics"
+    opt_dir = tmp_path / "statistics"
     assert opt_dir.is_dir()
     assert (opt_dir / "energy_balance_SYSTEM.csv").is_file()
     assert (opt_dir / "summary_UNIT_TYPES.csv").is_file()
 
     # Alternative (idx=1) writes to `statistics_alt_1`
     run_statistics(scen, write=True, idx=1)
-    alt_dir = tmp_path / "demo_full" / "statistics_alt_1"
+    alt_dir = tmp_path / "statistics_alt_1"
     assert alt_dir.is_dir()
     assert (alt_dir / "energy_balance_SYSTEM.csv").is_file()
     assert scen.statistics.solution is sol1
@@ -890,7 +890,7 @@ def test_plot_extrema_ranges_and_summary(tmp_path):
         lower_bounds=np.zeros(3, dtype=npfloat),
         lower_bounds_abs=np.zeros(3, dtype=npfloat),
         abs_rel_scaler=np.ones(3, dtype=npfloat),
-        config=SimpleNamespace(parameterisation="absolute", mga_space_basis="energy", mga_space_agg="unit_type"),
+        config=SimpleNamespace(parameterisation="absolute", mga_space_basis="energy", mga_space_agg="tech_group"),
         network=SimpleNamespace(nodes={0: n0}, major_lines={}),
         fleet=SimpleNamespace(generators=gens, storages={}),
     )
@@ -972,7 +972,7 @@ def test_plot_pareto_fronts_and_tradeoff(tmp_path):
         lower_bounds_abs=np.zeros(3, dtype=npfloat),
         abs_rel_scaler=np.ones(3, dtype=npfloat),
         static=SimpleNamespace(mean_annual_demand_mwh=438_000_000.0),
-        config=SimpleNamespace(parameterisation="absolute", mga_space_basis="energy", mga_space_agg="unit_type"),
+        config=SimpleNamespace(parameterisation="absolute", mga_space_basis="energy", mga_space_agg="tech_group"),
         network=SimpleNamespace(nodes={0: n0}, major_lines={}),
         fleet=SimpleNamespace(generators=gens, storages={}),
     )

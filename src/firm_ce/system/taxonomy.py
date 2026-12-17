@@ -131,6 +131,8 @@ def resolve_asset_label(
             return get_subtech_label(asset)
         case "unit_type":
             return str(getattr(asset, "unit_type", asset.name))
+        case "tech_group":
+            return str(getattr(asset, "tech_group", getattr(asset, "unit_type", asset.name)))
         case "node":
             return asset.node.name if hasattr(asset, "node") else f"{asset.node_start.name}-{asset.node_end.name}"
         case "asset":

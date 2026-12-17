@@ -35,18 +35,28 @@ class Model:
 
         model_data.config_data.update(kwargs)
 
-        model_data.results_dir = init_results_directory(
-            model_data.model_name,
-            logging_flag,
-            str(model_data.config_data.get("model_location", "new")),
-        )
-        if not os.path.isdir(model_data.results_dir):
-            os.mkdir(model_data.results_dir)
-        shutil.copy(
-            os.path.join(self.config_directory, "config.csv"),
-            os.path.join(model_data.results_dir, "config_archive.csv"),
-        )
-        model_data.logger = init_model_logger(model_data.results_dir)
+        model_data.logging_flag = logging_flag
+        model_data.model_location = str(model_data.config_data.get("model_location", "new"))
+        model_data.run_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        if model_data.model_location == "new" and logging_flag:
+            model_data.results_dir = None
+            model_data.logger = init_model_logger(None)
+        else:
+            model_data.results_dir = init_results_directory(
+                model_data.model_name,
+                logging_flag,
+                model_data.model_location,
+                timestamp=model_data.run_timestamp,
+            )
+            os.makedirs(model_data.results_dir, exist_ok=True)
+            config_archive_path = os.path.join(model_data.results_dir, "config_archive.csv")
+            if model_data.model_location == "new" or not os.path.exists(config_archive_path):
+                shutil.copy(
+                    os.path.join(self.config_directory, "config.csv"),
+                    config_archive_path,
+                )
+            model_data.logger = init_model_logger(model_data.results_dir)
 
         if not model_data.validate():
             raise ValidationError(
@@ -65,6 +75,7 @@ class Model:
         }
 
     def _run_scenario(self, scenario: Scenario, label: str) -> None:
+        scenario.create_solution_directory()
         start_time = datetime.now()
         start_time_str = start_time.strftime("%d/%m/%Y %H:%M:%S")
         scenario.logger.info(f"[{label}] Started scenario '{scenario.name}' at {start_time_str}.")
