@@ -29,7 +29,18 @@ from numpy.typing import NDArray
 from firm_ce.common.constants import JIT_ENABLED
 from firm_ce.common.helpers import safe_divide_2d_1d
 from firm_ce.common.jit_overload import jitclass
-from firm_ce.common.typing import DictType, TypedDict, boolean, nbfloat, npfloat, nbintp, npint, npintp, unicode_type
+from firm_ce.common.typing import (
+    DictType,
+    TypedDict,
+    TypedList,
+    boolean,
+    nbfloat,
+    npfloat,
+    nbintp,
+    npint,
+    npintp,
+    unicode_type,
+)
 from firm_ce.scalar.entities.components import Fleet_InstanceType
 from firm_ce.scalar.entities.topology import Network_InstanceType
 from firm_ce.system.parameters import ScenarioParameters_InstanceType
@@ -128,6 +139,9 @@ if JIT_ENABLED:
         ("neigh_offsets", nbintp[:]),
         # -- x-vector mapping --
         ("abs_rel_scaler", nbfloat[:]),
+        # -- MGA Energy Space Tech-Group Mapping (14 nodal_energy cols -> tech_group idx) --
+        ("energy_tech_group_map", nbintp[:]),
+        ("N_energy_tech_groups", nbintp),
         ("X_pfix_offset", nbintp),
         ("X_pfix_nodes", nbintp[:]),
         ("X_pfix_len", nbintp),
@@ -511,6 +525,62 @@ class StaticTensor:
             fleet,
             network,
         )
+
+        # Build nodal_energy (14-col) -> tech_group index map from fleet tech_group metadata
+        ut_to_tg = TypedDict.empty(key_type=unicode_type, value_type=unicode_type)
+        ut_to_tg["pv_fixed"] = "pv"
+        ut_to_tg["pv_track"] = "pv"
+        ut_to_tg["offw"] = "offw"
+        ut_to_tg["onsw"] = "onsw"
+        ut_to_tg["nuclear"] = "nuke"
+        ut_to_tg["nuclear_lte"] = "nuke"
+        ut_to_tg["biomass"] = "bioe"
+        ut_to_tg["biogas"] = "bioe"
+        ut_to_tg["ocgt"] = "ocgt"
+        ut_to_tg["phes"] = "phes"
+        ut_to_tg["bess4h"] = "bess"
+        ut_to_tg["bess2h"] = "bess"
+        ut_to_tg["curtail"] = "curtail"
+        ut_to_tg["transmission"] = "transmission"
+
+        for gen in fleet.generators.values():
+            ut = gen.unit_type
+            if ut in ut_to_tg:
+                ut_to_tg[ut] = gen.tech_group
+        for sto in fleet.storages.values():
+            ut = sto.unit_type
+            if ut == "aa_phes" or ut == "e_phes" or ut == "clphes" or ut == "olphes":
+                ut_to_tg["phes"] = sto.tech_group
+            elif ut in ut_to_tg:
+                ut_to_tg[ut] = sto.tech_group
+
+        col_uts = TypedList.empty_list(unicode_type)
+        col_uts.append("pv_fixed")
+        col_uts.append("pv_track")
+        col_uts.append("offw")
+        col_uts.append("onsw")
+        col_uts.append("nuclear")
+        col_uts.append("nuclear_lte")
+        col_uts.append("biomass")
+        col_uts.append("biogas")
+        col_uts.append("ocgt")
+        col_uts.append("phes")
+        col_uts.append("bess4h")
+        col_uts.append("bess2h")
+        col_uts.append("curtail")
+        col_uts.append("transmission")
+
+        tg_to_idx = TypedDict.empty(key_type=unicode_type, value_type=nbintp)
+        energy_tg_map = np.empty(14, dtype=npintp)
+        next_tg_idx = npintp(0)
+        for k in range(14):
+            tg = ut_to_tg[col_uts[k]]
+            if tg not in tg_to_idx:
+                tg_to_idx[tg] = next_tg_idx
+                next_tg_idx += npintp(1)
+            energy_tg_map[k] = tg_to_idx[tg]
+        self.energy_tech_group_map = energy_tg_map
+        self.N_energy_tech_groups = next_tg_idx
 
 
 if JIT_ENABLED:

@@ -61,12 +61,15 @@ _CAPACITY_GROUP_TO_TAXONOMY: Dict[str, Tuple[str, str, str]] = {
     "biomass": ("biomass", "Biomass", "biomass"),
     "biogas": ("biogas", "Biogas", "biogas"),
     "ocgt": ("ocgt", "Fossil Gas", "ocgt"),
+    "phes": ("phes", "PHES", "phes"),
     "phes_power": ("phes", "PHES (Power)", "phes"),
     "phes_energy": ("phes_e", "PHES (Energy)", "phes_e"),
+    "bess": ("bess", "Battery", "bess"),
     "bess_power": ("bess", "Battery", "bess"),
     "bess_energy": ("bess_e", "Battery (Energy)", "bess_e"),
     "bess2h_power": ("bess2h", "BESS 2h", "bess2h"),
     "bess4h_power": ("bess4h", "BESS 4h", "bess4h"),
+    "curtail": (None, "Curtailment", "Curtailment"),
     "transmission": ("trans", "Transmission", "trans"),
     "ac_ohl_transmission": ("ac_ohl_transmission", "AC OHL", "AC OHL"),
     "ac_ohl_mountain_transmission": ("ac_ohl_mountain_transmission", "AC OHL (Mtn)", "AC OHL (Mountain)"),
@@ -104,7 +107,16 @@ def _resolve_dim_map(
     agg = str(getattr(scenario.config, "mga_space_agg", "unit_type")).lower().replace("-", "_")
 
     if basis == "energy" and agg == "tech_group":
-        return dict(ENERGY_DIM_TO_CAPACITY)
+        from firm_ce.optimisation.directions import get_tensor_energy_tech_group_names
+
+        tg_names = get_tensor_energy_tech_group_names(getattr(scenario, "fleet", None))
+        resolved_tg: Dict[int, Tuple[Optional[str], str, str]] = {}
+        for k, tg in enumerate(tg_names):
+            if tg in _CAPACITY_GROUP_TO_TAXONOMY:
+                resolved_tg[k] = _CAPACITY_GROUP_TO_TAXONOMY[tg]
+            else:
+                resolved_tg[k] = (tg, tg.replace("_", " ").title(), tg)
+        return resolved_tg
 
     if basis == "energy" and agg == "unit_type":
         return dict(ENERGY_UNIT_TYPE_DIM_TO_CAPACITY)

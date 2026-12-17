@@ -62,20 +62,79 @@ _SEMANTIC_ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "bioenergy": ("bioe", "biomass", "biogas"),
     "gas": ("ocgt", "ccgt"),
     "fossil_gas": ("ocgt", "ccgt"),
-    "phes": ("phes_dis", "phes_power", "aa_phes", "e_phes"),
+    "phes": ("phes", "phes_dis", "phes_power", "aa_phes", "e_phes"),
     "phes_e": ("phes_energy",),
-    "bess": ("bess_dis", "bess4h_dis", "bess2h_dis", "bess_power", "bess2h_power", "bess4h_power", "bess2h", "bess4h"),
-    "battery": ("bess_dis", "bess4h_dis", "bess2h_dis", "bess_power", "bess2h_power", "bess4h_power", "bess2h", "bess4h"),
+    "bess": ("bess", "bess_dis", "bess4h_dis", "bess2h_dis", "bess_power", "bess2h_power", "bess4h_power", "bess2h", "bess4h"),
+    "battery": ("bess", "bess_dis", "bess4h_dis", "bess2h_dis", "bess_power", "bess2h_power", "bess4h_power", "bess2h", "bess4h"),
     "curtailment": ("curtail",),
     "vre": ("pv", "pv_fixed", "pv_track", "onsw", "offw"),
     "renewable": ("pv", "pv_fixed", "pv_track", "onsw", "offw"),
     "renewables": ("pv", "pv_fixed", "pv_track", "onsw", "offw"),
-    "storage": ("phes_dis", "bess_dis", "bess4h_dis", "bess2h_dis", "phes_power", "bess_power", "bess2h_power", "bess4h_power"),
+    "storage": ("phes", "bess", "phes_dis", "bess_dis", "bess4h_dis", "bess2h_dis", "phes_power", "bess_power", "bess2h_power", "bess4h_power"),
 }
 
 _TERM_RE = re.compile(
     r"([+-]?)\s*(?:(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*\*\s*)?([A-Za-z0-9_.-]+)"
 )
+
+
+_DEFAULT_TENSOR_UT_TO_TG: dict[str, str] = {
+    "pv_fixed": "pv",
+    "pv_track": "pv",
+    "offw": "offw",
+    "onsw": "onsw",
+    "nuclear": "nuke",
+    "nuclear_lte": "nuke",
+    "biomass": "bioe",
+    "biogas": "bioe",
+    "ocgt": "ocgt",
+    "phes": "phes",
+    "bess4h": "bess",
+    "bess2h": "bess",
+    "curtail": "curtail",
+    "transmission": "transmission",
+}
+
+_TENSOR_NODAL_ENERGY_COL_UTS: tuple[str, ...] = (
+    "pv_fixed",
+    "pv_track",
+    "offw",
+    "onsw",
+    "nuclear",
+    "nuclear_lte",
+    "biomass",
+    "biogas",
+    "ocgt",
+    "phes",
+    "bess4h",
+    "bess2h",
+    "curtail",
+    "transmission",
+)
+
+
+def get_tensor_energy_tech_group_names(fleet) -> list[str]:
+    """
+    Returns ordered tech_group dimension names matching `StaticTensor.energy_tech_group_map`,
+    derived directly from the `tech_group` attributes on `fleet.generators` and `fleet.storages`.
+    """
+    ut_to_tg = dict(_DEFAULT_TENSOR_UT_TO_TG)
+    if fleet is not None:
+        for gen in getattr(fleet, "generators", {}).values():
+            ut = getattr(gen, "unit_type", "")
+            if ut in ut_to_tg:
+                ut_to_tg[ut] = getattr(gen, "tech_group", ut_to_tg[ut])
+        for sto in getattr(fleet, "storages", {}).values():
+            ut = getattr(sto, "unit_type", "")
+            if ut in ("aa_phes", "e_phes", "clphes", "olphes"):
+                ut_to_tg["phes"] = getattr(sto, "tech_group", ut_to_tg["phes"])
+            elif ut in ut_to_tg:
+                ut_to_tg[ut] = getattr(sto, "tech_group", ut_to_tg[ut])
+
+    seen: dict[str, None] = {}
+    for ut in _TENSOR_NODAL_ENERGY_COL_UTS:
+        seen.setdefault(ut_to_tg[ut], None)
+    return list(seen.keys())
 
 
 def get_scaled_space_dim_names(scenario, config, scaled_ndim: int) -> list[str]:
@@ -93,7 +152,7 @@ def get_scaled_space_dim_names(scenario, config, scaled_ndim: int) -> list[str]:
     if basis == "energy":
         if backend == "tensor":
             comp_names = (
-                list(TENSOR_ENERGY_DIM_NAMES)
+                get_tensor_energy_tech_group_names(getattr(scenario, "fleet", None))
                 if agg == "tech_group"
                 else list(TENSOR_ENERGY_UNIT_TYPE_DIM_NAMES)
             )

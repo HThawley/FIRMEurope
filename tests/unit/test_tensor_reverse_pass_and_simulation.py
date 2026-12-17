@@ -745,8 +745,9 @@ def test_asymmetric_soc_cost_adjustment_and_cross_storage_pooling(make_solution)
 def test_extract_energy_space_tensor_grouping(make_solution):
     """
     Verifies ExtractEnergySpaceTensor projects the 14 granular nodal_energy columns
-    across AGG_TECH_GROUP (10 grouped components), AGG_UNIT_TYPE (14 granular components),
-    AGG_NODE, and AGG_NONE under both absolute and relative norms.
+    across AGG_TECH_GROUP (data-driven via static.energy_tech_group_map),
+    AGG_UNIT_TYPE (14 granular components), AGG_NODE, and AGG_NONE under both
+    absolute and relative norms, including custom tech_group remapping.
     """
     import numpy as np
     from firm_ce.tensor.solution import (
@@ -756,15 +757,15 @@ def test_extract_energy_space_tensor_grouping(make_solution):
         AGG_UNIT_TYPE,
         ExtractEnergySpaceTensor,
         N_ENERGY_COMPONENTS,
-        N_MGA_ENERGY_COMPONENTS,
         NORM_ABSOLUTE,
         NORM_RELATIVE,
     )
 
     assert N_ENERGY_COMPONENTS == 14
-    assert N_MGA_ENERGY_COMPONENTS == 10
     sol = make_solution(intervals=2, nodes=2, resolution=1.0)
     dtype = sol.x.dtype
+    n_tg = int(sol.static.N_energy_tech_groups)
+    assert n_tg == 10
 
     # Populate all 14 raw columns at nodes 0 and 1
     # [pfix, psat, offw, onsw, nuke, nlte, biom, biog, ocgt, phes_dis, b4_dis, b2_dis, curtail, trans]
@@ -783,32 +784,42 @@ def test_extract_energy_space_tensor_grouping(make_solution):
     expected_tg_n0 = np.array([30.0, 3.0, 4.0, 11.0, 15.0, 9.0, 10.0, 23.0, 13.0, 14.0], dtype=dtype)
     expected_tg_n1 = np.array([3.0, 30.0, 40.0, 110.0, 150.0, 90.0, 100.0, 230.0, 130.0, 140.0], dtype=dtype)
 
-    # 1. AGG_TECH_GROUP + NORM_ABSOLUTE (10 components)
-    out_tg_abs = np.zeros(N_MGA_ENERGY_COMPONENTS, dtype=dtype)
+    # 1. AGG_TECH_GROUP + NORM_ABSOLUTE (10 default groups)
+    out_tg_abs = np.zeros(n_tg, dtype=dtype)
     ExtractEnergySpaceTensor(sol, nodal_demand, NORM_ABSOLUTE, AGG_TECH_GROUP, out_tg_abs)
     assert out_tg_abs == pytest.approx((expected_tg_n0 + expected_tg_n1) / 400.0, rel=1e-5)
 
-    # 2. AGG_TECH_GROUP + NORM_RELATIVE (10 components)
-    out_tg_rel = np.zeros(N_MGA_ENERGY_COMPONENTS, dtype=dtype)
+    # 2. AGG_TECH_GROUP + NORM_RELATIVE (10 default groups)
+    out_tg_rel = np.zeros(n_tg, dtype=dtype)
     ExtractEnergySpaceTensor(sol, nodal_demand, NORM_RELATIVE, AGG_TECH_GROUP, out_tg_rel)
     assert out_tg_rel == pytest.approx(0.5 * (expected_tg_n0 / 100.0 + expected_tg_n1 / 300.0), rel=1e-5)
 
-    # 3. AGG_UNIT_TYPE + NORM_ABSOLUTE (14 components)
+    # 3. AGG_TECH_GROUP with custom remapping (merge offw + onsw into one wind group -> 9 groups)
+    sol.static.energy_tech_group_map = np.array(
+        [0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 6, 7, 8], dtype=sol.static.energy_tech_group_map.dtype
+    )
+    out_custom = np.zeros(9, dtype=dtype)
+    ExtractEnergySpaceTensor(sol, nodal_demand, NORM_ABSOLUTE, AGG_TECH_GROUP, out_custom)
+    expected_custom_n0 = np.array([30.0, 7.0, 11.0, 15.0, 9.0, 10.0, 23.0, 13.0, 14.0], dtype=dtype)
+    expected_custom_n1 = np.array([3.0, 70.0, 110.0, 150.0, 90.0, 100.0, 230.0, 130.0, 140.0], dtype=dtype)
+    assert out_custom == pytest.approx((expected_custom_n0 + expected_custom_n1) / 400.0, rel=1e-5)
+
+    # 4. AGG_UNIT_TYPE + NORM_ABSOLUTE (14 components)
     out_ut_abs = np.zeros(N_ENERGY_COMPONENTS, dtype=dtype)
     ExtractEnergySpaceTensor(sol, nodal_demand, NORM_ABSOLUTE, AGG_UNIT_TYPE, out_ut_abs)
     assert out_ut_abs == pytest.approx((raw_n0 + raw_n1) / 400.0, rel=1e-5)
 
-    # 4. AGG_UNIT_TYPE + NORM_RELATIVE (14 components)
+    # 5. AGG_UNIT_TYPE + NORM_RELATIVE (14 components)
     out_ut_rel = np.zeros(N_ENERGY_COMPONENTS, dtype=dtype)
     ExtractEnergySpaceTensor(sol, nodal_demand, NORM_RELATIVE, AGG_UNIT_TYPE, out_ut_rel)
     assert out_ut_rel == pytest.approx(0.5 * (raw_n0 / 100.0 + raw_n1 / 300.0), rel=1e-5)
 
-    # 5. AGG_NODE + NORM_ABSOLUTE
+    # 6. AGG_NODE + NORM_ABSOLUTE
     out_node_abs = np.zeros(2, dtype=dtype)
     ExtractEnergySpaceTensor(sol, nodal_demand, NORM_ABSOLUTE, AGG_NODE, out_node_abs)
     assert out_node_abs == pytest.approx(np.array([raw_n0.sum(), raw_n1.sum()]) / 400.0, rel=1e-5)
 
-    # 6. AGG_NONE + NORM_RELATIVE (2 * 14 components)
+    # 7. AGG_NONE + NORM_RELATIVE (2 * 14 components)
     out_none_rel = np.zeros(2 * N_ENERGY_COMPONENTS, dtype=dtype)
     ExtractEnergySpaceTensor(sol, nodal_demand, NORM_RELATIVE, AGG_NONE, out_none_rel)
     assert out_none_rel[:N_ENERGY_COMPONENTS] == pytest.approx(raw_n0 / 100.0, rel=1e-5)

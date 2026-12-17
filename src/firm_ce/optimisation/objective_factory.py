@@ -16,7 +16,6 @@ from firm_ce.tensor.solution import (
     AGG_TECH_GROUP,
     AGG_UNIT_TYPE,
     N_ENERGY_COMPONENTS,
-    N_MGA_ENERGY_COMPONENTS,
     NORM_ABSOLUTE,
     NORM_RELATIVE,
 )
@@ -162,7 +161,10 @@ def build_objective_bundle(scenario, config) -> ObjectiveBundle:
             if backend == "tensor":
                 pool = create_solution_pool(scenario.x0, scenario.staticTensor)
                 norm_code, agg_code, scaled_ndim = _resolve_energy_space_dims(
-                    scenario, config, N_ENERGY_COMPONENTS, N_MGA_ENERGY_COMPONENTS
+                    scenario,
+                    config,
+                    N_ENERGY_COMPONENTS,
+                    int(scenario.staticTensor.N_energy_tech_groups),
                 )
                 extrema_directions = resolve_firm_extrema_directions(scenario, config, int(scaled_ndim))
                 details_buf = _allocate_details_array(scenario, config, extrema_directions.shape[0]) if save_details else None

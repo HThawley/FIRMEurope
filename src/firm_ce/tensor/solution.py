@@ -15,11 +15,6 @@ from firm_ce.tensor.simulation import Simulate
 # 6: biom, 7: biog, 8: ocgt, 9: phes_dis, 10: b4_dis, 11: b2_dis, 12: curtail, 13: transmission
 N_ENERGY_COMPONENTS = 14
 
-# Column indices in MGA energy space (projected by ExtractEnergySpaceTensor; 10 components)
-# 0: pv (pfix + psat), 1: offw, 2: onsw, 3: nuke (nuke + nlte), 4: bioe (biom + biog),
-# 5: ocgt, 6: phes_dis, 7: bess_dis (b4_dis + b2_dis), 8: curtail, 9: transmission
-N_MGA_ENERGY_COMPONENTS = 10
-
 # Integer codes for Numba energy-space extraction
 NORM_RELATIVE = npintp(0)
 NORM_ABSOLUTE = npintp(1)
@@ -258,9 +253,9 @@ def ExtractEnergySpaceTensor(
     """
     O(N_nodes) projection of `solution.nodal_energy` (gross generation + storage discharge
     + curtailment + transmission) into the MGA fitness space (`scaled_slice`):
-      - AGG_TECH_GROUP (10 components):
-          0: pv (pfix + psat), 1: offw, 2: onsw, 3: nuke (nuke + nlte), 4: bioe (biom + biog),
-          5: ocgt, 6: phes_dis, 7: bess_dis (b4_dis + b2_dis), 8: curtail, 9: transmission.
+      - AGG_TECH_GROUP (`static.N_energy_tech_groups` components):
+          aggregates the 14 `nodal_energy` columns via `static.energy_tech_group_map`
+          (derived from the `tech_group` column in generators.csv and storages.csv).
       - AGG_UNIT_TYPE (14 components):
           0: pfix, 1: psat, 2: offw, 3: onsw, 4: nuke, 5: nlte, 6: biom, 7: biog,
           8: ocgt, 9: phes_dis, 10: b4_dis, 11: b2_dis, 12: curtail, 13: transmission.
@@ -279,18 +274,11 @@ def ExtractEnergySpaceTensor(
 
     if agg_mode == AGG_TECH_GROUP:
         inv_nodes = npfloat(1.0) / npfloat(n_nodes)
+        group_map = solution.static.energy_tech_group_map
         for n in range(n_nodes):
             weight = (inv_nodes / nodal_demand_totals[n]) if norm_mode == NORM_RELATIVE else inv_sys_demand
-            scaled_slice[0] += (E[n, 0] + E[n, 1]) * weight      # pv (pfix + psat)
-            scaled_slice[1] += E[n, 2] * weight                  # offw
-            scaled_slice[2] += E[n, 3] * weight                  # onsw
-            scaled_slice[3] += (E[n, 4] + E[n, 5]) * weight      # nuke (nuke + nlte)
-            scaled_slice[4] += (E[n, 6] + E[n, 7]) * weight      # bioe (biom + biog)
-            scaled_slice[5] += E[n, 8] * weight                  # ocgt
-            scaled_slice[6] += E[n, 9] * weight                  # phes_dis
-            scaled_slice[7] += (E[n, 10] + E[n, 11]) * weight    # bess_dis (b4_dis + b2_dis)
-            scaled_slice[8] += E[n, 12] * weight                 # curtail
-            scaled_slice[9] += E[n, 13] * weight                 # transmission
+            for k in range(N_ENERGY_COMPONENTS):
+                scaled_slice[group_map[k]] += E[n, k] * weight
 
     elif agg_mode == AGG_UNIT_TYPE:
         inv_nodes = npfloat(1.0) / npfloat(n_nodes)
