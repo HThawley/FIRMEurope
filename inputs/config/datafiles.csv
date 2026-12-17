@@ -8,5 +8,5 @@ id,scenarios,filename,datafile_type,units
 6,all,pondage_inflows.csv,inflow,MWh
 7,all,reservoir_inflows.csv,inflow,MWh
 8,all,ol-phes_inflows.csv,inflow,MWh
-10,"test,base,7percent",fuel_constraints_base.csv,fuel_constraint,GWh
-11,"zerocarbon,7pczc",fuel_constraints_zc.csv,fuel_constraint,GWh
+10,"test,base,7pc_35y,7pc_1y",fuel_constraints_base.csv,fuel_constraint,GWh
+11,"zerocarbon,7pczc_35y,7pczc_1y",fuel_constraints_zc.csv,fuel_constraint,GWh

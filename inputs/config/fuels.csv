@@ -2,10 +2,10 @@ id,name,emissions,cost,scenarios
 0,solar,0,0,all
 1,wind,0,0,all
 2,water,0,0,all
-3,gas,0.202,45.34,"test,base,7percent"
+3,gas,0.202,45.34,"test,base,7pc_35y,7pc_1y"
 4,biomass,0,52.46,all
 5,re-waste,0,0,all
-6,nre-waste,0.337,0,"test,base,7percent"
+6,nre-waste,0.337,0,"test,base,7pc_35y,7pc_1y"
 7,biogas,0,121.5,all
 8,geothermal,0,0,all
 9,nuclear,0,9.06,all
